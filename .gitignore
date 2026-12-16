@@ -84,3 +84,7 @@ Unreal/Content/Crb/*
 !Unreal/Content/Crb/M_CrbPassage.uasset
 !Unreal/Content/Crb/M_CrbCrystal.uasset
 !Unreal/Content/Crb/M_CrbFire.uasset
+
+# Local Blender backups and authoring overrides
+*.blend[0-9]*
+Docs/NextPass.md

@@ -731,4 +731,4 @@ with (data/'blocks.bin').open('wb') as output:
         output.write(struct.pack('<i',len(tris)))
         for t in tris:output.write(struct.pack('<9f4B',*(v for k in t.vertices for v in verts[k]),*paint[t.polygon_index]))
         print(name,len(tris))
-bpy.ops.wm.save_as_mainfile(filepath=os.getenv('CRB_BLEND','D:/CRB59/ArtPass/Library.blend'),compress=True)
+bpy.ops.wm.save_as_mainfile(filepath=os.getenv('CRB_BLEND',str(root/'Tools/Library.blend')),compress=True)

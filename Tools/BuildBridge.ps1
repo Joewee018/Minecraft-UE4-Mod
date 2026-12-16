@@ -1,5 +1,6 @@
 # Builds and unit-tests the Fabric bridge. Output jar: Bridge\build\libs\crossover-rebuilt-bridge-<ver>.jar
 . "$PSScriptRoot\Common.ps1"
+if(!$env:JAVA_HOME){ throw "Set CRB_JDK17 to a JDK 17 installation." }
 Set-Location (Join-Path $Root 'Bridge')
 & .\gradlew.bat --no-daemon --console=plain build
 $code=$LASTEXITCODE

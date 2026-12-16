@@ -50,21 +50,29 @@ Press **M** to enable the optional combat mode. Use **F5** or **V** to switch be
 The repository retains its original UE4 URL. The current host targets **UE 5.9**. Older status and version notes document earlier builds.
 
 1. Install Git, JDK 17, Unreal Engine 5.9 with Windows C++ build tools, and the Windows SDK. Use an authorized Minecraft Java installation. Fabric Loom resolves development dependencies on the first build.
-2. Clone the project and set `$UE` and `$env:JAVA_HOME` in [Tools/Common.ps1](Tools/Common.ps1) to your installation paths.
+2. Clone the project. [Setup.ps1](Setup.ps1) looks for JDK 17 and Unreal 5.9 in common Windows installation folders.
 
    ```powershell
    git clone https://github.com/Joewee018/Minecraft-UE4-Mod.git
    cd Minecraft-UE4-Mod
    ```
 
-3. Build the bridge and package the Unreal host.
+3. Run the local checks, then build. The first command validates the JDK, engine version, host map, 20 Unreal materials, menu artwork and 150 geometry records. The second runs the bridge tests and packages the Windows host under `PackageVolume`.
 
    ```powershell
-   .\Tools\BuildBridge.ps1
-   .\Tools\BuildUnreal.ps1
+   .\Setup.ps1 -CheckOnly
+   .\Setup.ps1
    ```
 
+   For custom installations set `$env:CRB_JDK17` and `$env:CRB_UE_ROOT` to the JDK and Unreal installation folders in your shell. To work on Java without Unreal, run `.\Setup.ps1 -BridgeOnly`. Use `-MaxParallel 2` to limit parallel Unreal compilation on memory-constrained systems.
+
 4. Close any running development sessions before launching. [Play-Woodland.cmd](Play-Woodland.cmd) starts the host from `PackageVolume\Windows` and the local Fabric client. Wait for both to connect before choosing a world. Back up valued saves before experimenting.
+
+### What comes from where
+
+- **Included** — The project source, original materials and shaders, custom interface artwork, motion curves, editable [block library](Tools/Library.blend) and [vegetation meshes](Tools/Carved.blend). The runtime geometry is checked in, so Blender is optional. [Library.py](Tools/Library.py) and [Carve.py](Tools/Carve.py) regenerate those meshes and overwrite their exports.
+- **Local only** — Minecraft files, skins, textures, sounds, saves and third-party resource packs. The bridge reads game content at runtime. The screenshots illustrate the game in use. They are not a resource pack.
+- **Optional** — Legacy custom character imports require separately supplied source models. The Windows build skips those imports when the corresponding files are absent. See [water and motion](Docs/Water-and-motion.md) and [weather](Docs/Climate.md) for rendering details.
 
 ### Development and verification
 

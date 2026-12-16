@@ -32,4 +32,4 @@ for k in range(7):
 export('Meadow',verts,faces)
 root=Path(__file__).resolve().parents[1]
 (root/'Unreal/Source/CrossoverRebuilt/CrbCarved.inl').write_text(chr(10).join(out)+chr(10))
-bpy.ops.wm.save_as_mainfile(filepath='D:/CRB59/ArtPass/Carved.blend')
+bpy.ops.wm.save_as_mainfile(filepath=str(root/'Tools/Carved.blend'))

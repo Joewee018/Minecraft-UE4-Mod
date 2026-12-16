@@ -1,10 +1,8 @@
 # Builds Crossover-Rebuilt: editor target (for the asset/cook steps), creates original materials + map with the
-# UE4 Python commandlet, then BuildCookRun packages a Win64 Development standalone game into Package\.
+# UE5 Python commandlet, then BuildCookRun packages a Win64 Development standalone game into PackageVolume\.
 param([switch]$SkipAssets,[switch]$SkipPackage,[int]$MaxParallel=3)
 . "$PSScriptRoot\Common.ps1"
-if(Test-Path -LiteralPath 'D:\CRB59\DerivedDataCache'){
-  [Environment]::SetEnvironmentVariable('UE-LocalDataCachePath','D:\CRB59\DerivedDataCache','Process')
-}
+if(!$UE){ throw 'Set CRB_UE_ROOT to your Unreal Engine 5.9 installation.' }
 $Proj=Join-Path $Root 'Unreal\CrossoverRebuilt.uproject'
 $Build=Join-Path $UE 'Engine\Build\BatchFiles\Build.bat'
 $UAT=Join-Path $UE 'Engine\Build\BatchFiles\RunUAT.bat'
@@ -30,7 +28,7 @@ if(-not $SkipAssets){
     & $EditorCmd $Proj -run=pythonscript -nullrhi "-script=$burn" -unattended -nopause -nosplash -NoSound
     if($LASTEXITCODE -ne 0 -or !(Test-Path "$baseline\M_CrbFire.uasset")){ throw 'Fire material generation failed' }
   }
-  foreach($asset in 'Hydro','Atmosphere','Mist','Snow','Cloud'){
+  foreach($asset in 'Hydro','Atmosphere','Mist','Snow','Cloud','Crystal','Gate','Passage'){
     if(!(Test-Path "$baseline\M_Crb$asset.uasset")){
       $climate=Join-Path $Root 'Unreal\Scripts\BuildClimate.py'
       & $EditorCmd $Proj -run=pythonscript -nullrhi "-script=$climate" -unattended -nopause -nosplash -NoSound

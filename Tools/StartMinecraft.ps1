@@ -2,6 +2,7 @@
 # Runs in Work\mc; creates a fresh disposable superflat world. Returns once the bridge endpoint exists.
 param([int]$TimeoutSec=420,[ValidateSet('superflat','debug')][string]$WorldType='superflat')
 . "$PSScriptRoot\Common.ps1"
+if(!$env:JAVA_HOME){ throw "Set CRB_JDK17 to a JDK 17 installation." }
 $Mc=Join-Path $Work 'mc'; New-Item -ItemType Directory -Force -Path $Mc | Out-Null
 $Endpoint=Join-Path $Work 'bridge-endpoint.json'
 # Loom passes JVM properties through its launch.cfg, so match the project path in the DLI config argument.
