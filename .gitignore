@@ -41,7 +41,15 @@ Desktop.ini
 Jobs/
 
 # Game/mod artwork and private handoff notes
-Bridge/src/main/resources/assets/
+Bridge/src/main/resources/assets/*
+!Bridge/src/main/resources/assets/crb/
+Bridge/src/main/resources/assets/crb/*
+!Bridge/src/main/resources/assets/crb/textures/
+Bridge/src/main/resources/assets/crb/textures/*
+!Bridge/src/main/resources/assets/crb/textures/gui/
+Bridge/src/main/resources/assets/crb/textures/gui/*
+!Bridge/src/main/resources/assets/crb/textures/gui/forge.png
+!Bridge/src/main/resources/assets/crb/textures/gui/sanctum.png
 Docs/CODEX_HANDOFF_PROMPT.md
 
 # Publicly shareable baseline Unreal project assets (character/game-property assets stay excluded)
@@ -59,3 +67,20 @@ Unreal/Content/Crb/*
 !Unreal/Content/Crb/M_CrbSky.uasset
 !Unreal/Content/Crb/M_CrbTonemap.uasset
 !Unreal/Content/Crb/M_CrbVertexColor.uasset
+
+!Unreal/Content/Crb/M_CrbWater.uasset
+/PackageMotion/
+
+!Unreal/Content/Crb/M_CrbHydro.uasset
+!Unreal/Content/Crb/M_CrbAtmosphere.uasset
+!Unreal/Content/Crb/M_CrbMist.uasset
+
+!Unreal/Content/Crb/M_CrbSnow.uasset
+
+!Unreal/Content/Crb/M_CrbCloud.uasset
+/PackageVolume/
+
+!Unreal/Content/Crb/M_CrbGate.uasset
+!Unreal/Content/Crb/M_CrbPassage.uasset
+!Unreal/Content/Crb/M_CrbCrystal.uasset
+!Unreal/Content/Crb/M_CrbFire.uasset

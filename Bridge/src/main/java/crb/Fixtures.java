@@ -30,12 +30,19 @@ public final class Fixtures {
     public static final int FLOOR_Y = -61; // classic superflat: grass top layer
 
     public enum Kind {
+        GALLERY3("gallery3", "Block library - 301 to 350"),
+        GALLERY2("gallery2", "Block library - 201 to 250"),
+        GALLERY("gallery", "Block library - 01 to 50"),
+        WATER("water", "Water physics pool"),
+        MOTION("motion", "Entity motion and water"),
         SHAPES("shapes", "Block shapes and collision"),
         COURSE("course", "Walking and step course"),
         ITEMS("items", "Held items and hotbar"),
         HUD("hud", "Armor, XP, health and hunger"),
         LIGHTING("lighting", "Night, torches and water"),
         PARTICLES("particles", "Particles"),
+        RITUAL("ritual", "Enchanting laboratory"),
+        FIRE("fire", "Fire and soul fire"),
         SM64("sm64", "SM64 movement course (wall, stairs, tower)"),
         PP("pp", "Physics & portal course (surfaces, ramp, kicker, portal walls)"),
         ALL("all", "All features");
@@ -50,13 +57,14 @@ public final class Fixtures {
         final Map<BlockPos, BlockState> originals = new LinkedHashMap<>();
         PlayerSnapshot player;
         Long previousTime;
+        final List<net.minecraft.world.entity.Entity> testEntities = new ArrayList<>();
         final List<BlockPos> emitters = new ArrayList<>();
         Active(Kind kind) { this.kind = kind; }
         public int blockCount() { return originals.size(); }
 
         void put(ServerLevel level, int x, int y, int z, BlockState state) {
             BlockPos pos = new BlockPos(x, y, z);
-            if (Math.abs(x) <= 1 && z >= -2 && z <= 40 && y >= FLOOR_Y + 1) return; // keep the walking lane clear
+            if (Math.abs(x) <= 1 && z >= -2 && z <= 40 && y >= FLOOR_Y + 1 && kind != Kind.GALLERY && kind != Kind.GALLERY2 && kind != Kind.GALLERY3) return; // keep the walking lane clear
             if (originals.size() >= ServerOps.MAX_FIXTURE_BLOCKS) return;
             originals.putIfAbsent(pos, level.getBlockState(pos));
             level.setBlock(pos, state, Block.UPDATE_ALL);
@@ -72,6 +80,7 @@ public final class Fixtures {
         }
 
         void restore(MinecraftServer server, ServerPlayer p) {
+            testEntities.forEach(net.minecraft.world.entity.Entity::discard);
             ServerLevel level = server.overworld();
             List<Map.Entry<BlockPos, BlockState>> list = new ArrayList<>(originals.entrySet());
             // Remove attachments (torches, lanterns) before supports: restore in reverse order.
@@ -124,13 +133,68 @@ public final class Fixtures {
     public static Active apply(Kind kind, MinecraftServer server, ServerPlayer p) {
         ServerLevel level = server.overworld();
         Active a = new Active(kind);
+        if (kind == Kind.WATER || kind == Kind.MOTION) {
+            p.teleportTo(level,0.5,FLOOR_Y+1,0.5,0f,0f);
+            p.setDeltaMovement(net.minecraft.world.phys.Vec3.ZERO);
+            p.resetFallDistance();
+        }
         switch (kind) {
+            case GALLERY, GALLERY2, GALLERY3 -> gallery(a, level, p);
+            case WATER -> {
+                var boat=net.minecraft.world.entity.EntityType.BOAT.create(level);
+                if(boat!=null){
+                    boat.moveTo(-2.5,FLOOR_Y+.95,4.5,20f,0f);
+                    if(level.addFreshEntity(boat))a.testEntities.add(boat);
+                }
+                for(int x=-5;x<=5;x++) for(int z=2;z<=11;z++) {
+                    if (x>=3) a.put(level,x,FLOOR_Y-1,z,Blocks.WATER.defaultBlockState());
+                    a.put(level,x,FLOOR_Y,z,Blocks.WATER.defaultBlockState());
+                }
+            }
+            case MOTION -> {
+                for (double z : new double[]{0.5, 6.5}) {
+                    var pig = net.minecraft.world.entity.EntityType.PIG.create(level);
+                    if (pig == null) continue;
+                    pig.setNoAi(true); pig.setPersistenceRequired();
+                    pig.moveTo(4.5, FLOOR_Y+1, z, 90f, 0f);
+                    pig.setYBodyRot(90f); pig.setYHeadRot(90f);
+                    if (level.addFreshEntity(pig)) a.testEntities.add(pig);
+                }
+                // A shallow, contained channel with a source and descending flow.
+                for(int x=3;x<=7;x++) for(int z=2;z<=4;z++)
+                    a.put(level,x,FLOOR_Y,z,Blocks.AIR.defaultBlockState());
+                for(int z=2;z<=4;z++) a.put(level,3,FLOOR_Y,z,Blocks.WATER.defaultBlockState());
+            }
             case SHAPES -> shapes(a, level);
             case COURSE -> course(a, level);
             case ITEMS -> items(a, p);
             case HUD -> hud(a, p);
             case LIGHTING -> lighting(a, level, 18000L);
             case PARTICLES -> particles(a, level);
+            case RITUAL -> {
+                ensurePlayerSnapshot(a,p);
+                p.teleportTo(level,5.5,FLOOR_Y+1,4.5,0f,16f);
+                for(int cx:new int[]{5,-5}){
+                    a.put(level,cx,FLOOR_Y+1,6,Blocks.ENCHANTING_TABLE.defaultBlockState());
+                    for(int x=-2;x<=2;x++)for(int z=-2;z<=2;z++){
+                        if(Math.max(Math.abs(x),Math.abs(z))!=2 || (z==-2 && x==0))continue;
+                        if(cx>0 || z>=1)a.put(level,cx+x,FLOOR_Y+1,6+z,Blocks.BOOKSHELF.defaultBlockState());
+                    }
+                }
+                p.setExperienceLevels(60);
+                var gear=List.of(Items.DIAMOND_SWORD,Items.LAPIS_LAZULI,Items.DIAMOND_PICKAXE,Items.BOOK,
+                    Items.IRON_CHESTPLATE,Items.DIAMOND_BOOTS,Items.BOW,Items.TRIDENT,Items.FISHING_ROD);
+                for(int i=0;i<gear.size();i++)p.getInventory().setItem(i,new ItemStack(gear.get(i),i==1?64:1));
+                p.inventoryMenu.broadcastChanges();
+            }
+            case FIRE -> {
+                a.put(level,-2,FLOOR_Y,6,Blocks.NETHERRACK.defaultBlockState());
+                a.put(level,2,FLOOR_Y,6,Blocks.SOUL_SOIL.defaultBlockState());
+                a.put(level,-2,FLOOR_Y+1,6,Blocks.FIRE.defaultBlockState());
+                a.put(level,2,FLOOR_Y+1,6,Blocks.SOUL_FIRE.defaultBlockState());
+                a.put(level,-3,FLOOR_Y+1,6,Blocks.CAMPFIRE.defaultBlockState());
+                a.put(level,3,FLOOR_Y+1,6,Blocks.SOUL_CAMPFIRE.defaultBlockState());
+            }
             case SM64 -> sm64(a, level);
             case PP -> pp(a, level);
             case ALL -> {
@@ -145,6 +209,14 @@ public final class Fixtures {
 
     private static void shapes(Active a, ServerLevel l) {
         int y = FLOOR_Y + 1;
+        if (a.kind == Kind.SHAPES) {
+            a.put(l, 3, y, -2, Blocks.OAK_LEAVES.defaultBlockState());
+            a.put(l, 3, y, -1, Blocks.GRASS_BLOCK.defaultBlockState());
+            a.put(l, 3, y, 0, Blocks.GRASS_BLOCK.defaultBlockState());
+            a.put(l, 3, y, 1, Blocks.CHEST.defaultBlockState().setValue(net.minecraft.world.level.block.ChestBlock.FACING, Direction.WEST));
+            a.put(l, 3, y, 2, Blocks.GLASS.defaultBlockState());
+            a.put(l, 3, y, 3, Blocks.GLASS.defaultBlockState());
+        }
         a.put(l, 3, y, 4, Blocks.OAK_SLAB.defaultBlockState());
         a.put(l, 4, y, 4, Blocks.OAK_SLAB.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.TOP));
         a.put(l, 5, y, 4, Blocks.OAK_SLAB.defaultBlockState().setValue(SlabBlock.TYPE, SlabType.DOUBLE));
@@ -266,5 +338,81 @@ public final class Fixtures {
         a.emitters.add(new BlockPos(-3, y, 9));
         a.emitters.add(new BlockPos(3, y + 1, 12));
         a.emitters.add(new BlockPos(-2, y + 1, 14));
+    }
+
+    private static void gallery(Active a, ServerLevel level, ServerPlayer p) {
+        ensurePlayerSnapshot(a,p);
+        a.previousTime=level.getDayTime();
+        level.setDayTime(2050);
+        p.teleportTo(level,.5,FLOOR_Y+1,-2.5,0,0);
+        // Walkable viewing terraces, one per row. Samples remain free on all four sides.
+        for(int row=0;row<10;row++)for(int x=-8;x<=8;x++){
+            int z=1+row*5;
+            a.put(level,x,FLOOR_Y+1,z,Blocks.POLISHED_BLACKSTONE_BRICKS.defaultBlockState());
+            a.put(level,x,FLOOR_Y+1,z-1,Blocks.POLISHED_BLACKSTONE_BRICK_SLAB.defaultBlockState());
+            a.put(level,x,FLOOR_Y+1,z+1,Blocks.POLISHED_BLACKSTONE_BRICK_SLAB.defaultBlockState());
+        }
+        Block[] samples={
+            Blocks.GRASS_BLOCK,Blocks.DIRT,Blocks.COARSE_DIRT,Blocks.ROOTED_DIRT,Blocks.MUD,
+            Blocks.STONE,Blocks.COBBLESTONE,Blocks.SMOOTH_STONE,Blocks.GRANITE,Blocks.DIORITE,
+            Blocks.ANDESITE,Blocks.DEEPSLATE,Blocks.TUFF,Blocks.CALCITE,Blocks.SAND,
+            Blocks.RED_SAND,Blocks.GRAVEL,Blocks.CLAY,Blocks.SNOW_BLOCK,Blocks.ICE,
+            Blocks.OAK_LOG,Blocks.SPRUCE_LOG,Blocks.BIRCH_LOG,Blocks.JUNGLE_LOG,Blocks.ACACIA_LOG,
+            Blocks.DARK_OAK_LOG,Blocks.MANGROVE_LOG,Blocks.CHERRY_LOG,Blocks.BAMBOO_BLOCK,Blocks.OAK_PLANKS,
+            Blocks.SPRUCE_PLANKS,Blocks.BIRCH_PLANKS,Blocks.JUNGLE_PLANKS,Blocks.ACACIA_PLANKS,Blocks.DARK_OAK_PLANKS,
+            Blocks.MANGROVE_PLANKS,Blocks.CHERRY_PLANKS,Blocks.OAK_LEAVES,Blocks.SPRUCE_LEAVES,Blocks.BIRCH_LEAVES,
+            Blocks.JUNGLE_LEAVES,Blocks.ACACIA_LEAVES,Blocks.DARK_OAK_LEAVES,Blocks.MANGROVE_LEAVES,Blocks.CHERRY_LEAVES,
+            Blocks.MOSS_BLOCK,Blocks.OBSIDIAN,Blocks.NETHERRACK,Blocks.END_STONE,Blocks.SCULK
+        };
+        boolean second=a.kind==Kind.GALLERY2;
+        if(second)samples=new Block[]{
+            Blocks.RAW_IRON_BLOCK,Blocks.RAW_COPPER_BLOCK,Blocks.RAW_GOLD_BLOCK,Blocks.NETHER_QUARTZ_ORE,Blocks.NETHER_GOLD_ORE,
+            Blocks.ANCIENT_DEBRIS,Blocks.BUDDING_AMETHYST,Blocks.DEEPSLATE_DIAMOND_ORE,Blocks.DEEPSLATE_EMERALD_ORE,Blocks.DEEPSLATE_LAPIS_ORE,
+            Blocks.DEEPSLATE_REDSTONE_ORE,Blocks.DEEPSLATE_GOLD_ORE,Blocks.DEEPSLATE_IRON_ORE,Blocks.DEEPSLATE_COAL_ORE,Blocks.SNOW_BLOCK,
+            Blocks.ICE,Blocks.PACKED_ICE,Blocks.BLUE_ICE,Blocks.GLASS,Blocks.GLASS_PANE,
+            Blocks.HAY_BLOCK,Blocks.STRIPPED_BAMBOO_BLOCK,Blocks.CACTUS,Blocks.MELON,Blocks.PUMPKIN,
+            Blocks.CARVED_PUMPKIN,Blocks.JACK_O_LANTERN,Blocks.FLOWER_POT,Blocks.DECORATED_POT,Blocks.BARREL,
+            Blocks.CHEST,Blocks.ENDER_CHEST,Blocks.PURPLE_SHULKER_BOX,Blocks.CRAFTING_TABLE,Blocks.FURNACE,
+            Blocks.BLAST_FURNACE,Blocks.SMOKER,Blocks.ANVIL,Blocks.ENCHANTING_TABLE,Blocks.BOOKSHELF,
+            Blocks.LECTERN,Blocks.BREWING_STAND,Blocks.WATER_CAULDRON,Blocks.COMPOSTER,Blocks.STONECUTTER,
+            Blocks.GRINDSTONE,Blocks.OBSERVER,Blocks.DISPENSER,Blocks.DROPPER,Blocks.STICKY_PISTON
+        };
+        if(a.kind==Kind.GALLERY3)samples=new Block[]{
+            Blocks.COAL_ORE,Blocks.IRON_ORE,Blocks.COPPER_ORE,Blocks.GOLD_ORE,Blocks.REDSTONE_ORE,
+            Blocks.LAPIS_ORE,Blocks.EMERALD_ORE,Blocks.DIAMOND_ORE,Blocks.DEEPSLATE_COPPER_ORE,Blocks.AMETHYST_BLOCK,
+            Blocks.MOSSY_COBBLESTONE,Blocks.STONE_BRICKS,Blocks.MOSSY_STONE_BRICKS,Blocks.CRACKED_STONE_BRICKS,Blocks.CHISELED_STONE_BRICKS,
+            Blocks.COBBLED_DEEPSLATE,Blocks.POLISHED_DEEPSLATE,Blocks.DEEPSLATE_BRICKS,Blocks.CRACKED_DEEPSLATE_BRICKS,Blocks.CHISELED_DEEPSLATE,
+            Blocks.BRICKS,Blocks.SANDSTONE,Blocks.CHISELED_SANDSTONE,Blocks.CUT_SANDSTONE,Blocks.RED_SANDSTONE,
+            Blocks.PRISMARINE,Blocks.PRISMARINE_BRICKS,Blocks.DARK_PRISMARINE,Blocks.SEA_LANTERN,Blocks.GLOWSTONE,
+            Blocks.QUARTZ_BLOCK,Blocks.QUARTZ_BRICKS,Blocks.CHISELED_QUARTZ_BLOCK,Blocks.QUARTZ_PILLAR,Blocks.BONE_BLOCK,
+            Blocks.BASALT,Blocks.POLISHED_BASALT,Blocks.BLACKSTONE,Blocks.GILDED_BLACKSTONE,Blocks.POLISHED_BLACKSTONE_BRICKS,
+            Blocks.NETHER_BRICKS,Blocks.RED_NETHER_BRICKS,Blocks.CHISELED_NETHER_BRICKS,Blocks.MAGMA_BLOCK,Blocks.CRYING_OBSIDIAN,
+            Blocks.COPPER_BLOCK,Blocks.EXPOSED_COPPER,Blocks.WEATHERED_COPPER,Blocks.OXIDIZED_COPPER,Blocks.CUT_COPPER
+        };
+        for(int i=0;i<samples.length;i++){
+            // Positive X is screen left when facing south.
+            int x=6-3*(i%5), z=3+5*(i/5);
+            var state=samples[i].defaultBlockState();
+            if(samples[i] instanceof net.minecraft.world.level.block.LeavesBlock)
+                state=state.setValue(net.minecraft.world.level.block.LeavesBlock.PERSISTENT,true);
+            // Pale witness surface for seeing the canopy shadow against a neutral ground.
+            boolean foliage=a.kind==Kind.GALLERY&&i>=37&&i<=44;
+            a.put(level,x,FLOOR_Y+1,z,(foliage?Blocks.SMOOTH_QUARTZ:Blocks.CHISELED_POLISHED_BLACKSTONE).defaultBlockState());
+            if(samples[i]==Blocks.CACTUS)a.put(level,x,FLOOR_Y+1,z,Blocks.SAND.defaultBlockState());
+            if(samples[i]==Blocks.WATER_CAULDRON)state=state.setValue(net.minecraft.world.level.block.LayeredCauldronBlock.LEVEL,3);
+            if(state.hasProperty(net.minecraft.world.level.block.state.properties.BlockStateProperties.FACING))
+                state=state.setValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.FACING,net.minecraft.core.Direction.NORTH);
+            a.put(level,x,FLOOR_Y+2,z,state);
+            for(int dx=-1;dx<=1;dx++)for(int dz=-1;dz<=1;dz++)
+                a.put(level,x+dx,FLOOR_Y,z+dz,(foliage?Blocks.SMOOTH_QUARTZ:Blocks.POLISHED_BLACKSTONE_BRICKS).defaultBlockState());
+            if(foliage)for(int dx=-1;dx<=1;dx++)
+                a.put(level,x+dx,FLOOR_Y+1,z,Blocks.SMOOTH_QUARTZ.defaultBlockState());
+        }
+        Inventory inv=p.getInventory();
+        inv.clearContent();
+        var tools=new net.minecraft.world.item.Item[]{Items.DIAMOND_PICKAXE,Items.IRON_SHOVEL,Items.IRON_AXE,Items.SHEARS,Items.DIAMOND_HOE};
+        for(int i=0;i<tools.length;i++)inv.setItem(i+1,new ItemStack(tools[i]));
+        inv.selected=0;
+        p.inventoryMenu.broadcastChanges();
     }
 }

@@ -39,7 +39,7 @@ void FCrbSteveAnimProxy::PostUpdate(UAnimInstance* InAnimInstance) const
 float FCrbSteveAnimProxy::Len(ECrbSteveClip C) const
 {
 	const UAnimSequence* S = Clips[(int32)C];
-	return S ? FMath::Max(0.05f, S->SequenceLength) : 1.f;
+	return S ? FMath::Max(0.05f, S->GetPlayLength()) : 1.f;
 }
 
 void FCrbSteveAnimProxy::Start(ECrbSteveClip C, bool bLoop, float Fade)
@@ -107,7 +107,7 @@ void FCrbSteveAnimProxy::Sample(ECrbSteveClip C, float Time, bool bLoop, FPoseCo
 	const UAnimSequence* S = Clips[(int32)C];
 	if (!S || S->GetSkeleton() != Mine) S = Clips[(int32)ECrbSteveClip::Idle];
 	if (!S || S->GetSkeleton() != Mine) { Out.ResetToRefPose(); return; }
-	const float L = FMath::Max(0.05f, S->SequenceLength);
+	const float L = FMath::Max(0.05f, S->GetPlayLength());
 	const float T = bLoop ? FMath::Fmod(FMath::Max(0.f, Time), L) : FMath::Clamp(Time, 0.f, L);
 	FAnimationPoseData Data(Out);
 	S->GetAnimationPose(Data, FAnimExtractContext(T, false));

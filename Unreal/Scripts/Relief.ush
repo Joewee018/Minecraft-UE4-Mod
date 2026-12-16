@@ -1,0 +1,31 @@
+// Surface-gradient bump mapping in centimetres. Fade before the texel footprint
+// crosses a joint and suppress discontinuities across silhouettes.
+float3 dx=ddx(P),dy=ddy(P);
+float3 r1=cross(dy,Geo),r2=cross(Geo,dx);
+float det=dot(dx,r1);
+float dist=length(P-EyePos);
+float k=round(LabelUV.x);
+float masonry=(k==3||k==4||k==25||k==30||k==13);
+float wood=(k==5||k==6||k==29);
+float rock=(k>=9&&k<=12);
+float amp=masonry*1.45+wood*.68+rock*.77+(k==2||k==1||k==8)*.35;
+if(k>=60)amp=(k>=97&&k<=104)?.12:(k==79||k==128||k==129)?.09:.49;
+float luma=dot(Surface.rgb,float3(.24,.68,.08));
+float h=amp*log2(.04+max(luma,0.));
+float3 gradient=(ddx(h)*r1+ddy(h)*r2)*sign(det)/max(.00001,abs(det));
+float fade=(1.-smoothstep(340.,1950.,dist))*(1.-smoothstep(2.,7.,max(length(dx),length(dy))));
+// Recover the tangent frame from the actual UV derivatives, including
+// mirrored faces. Reject singular triangles and fade out undersampled detail.
+float2 uv=CoarseUV.xy+FineUV.xy;
+float2 du=ddx(uv),dv=ddy(uv);
+float2 xy=1.055*pow(max(FinishRGB.rg,.000001),1./2.4)-.055;
+xy=clamp((xy*255.-128.)/127.,-.96,.96);
+float3 T=r1*du.x+r2*dv.x,B=r1*du.y+r2*dv.y;
+float strength=PackOn*(k==0)*(.76-.44*smoothstep(650.,2200.,dist))*
+               (1.-smoothstep(.001,.007,max(length(du),length(dv))));
+if(strength>0 && abs(det)>1e-9 && min(dot(T,T),dot(B,B))>1e-17){
+    T*=rsqrt(dot(T,T))*sign(det);
+    B*=rsqrt(dot(B,B))*sign(det);
+    return normalize(Geo*sqrt(max(.2,1.-dot(xy,xy)))+strength*(T*xy.x-B*xy.y));
+}
+return normalize(Geo-gradient*min(.68,.47*rsqrt(max(.00001,dot(gradient,gradient))))*fade);

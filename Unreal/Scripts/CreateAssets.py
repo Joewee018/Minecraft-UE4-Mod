@@ -5,7 +5,8 @@ Block shading reproduces vanilla's terrain shader:  colour = atlas * vertexTint 
 where Lightmap is Minecraft's live 16x16 LightTexture (sent by Java) sampled at UV1 = ((block+.5)/16, (sky+.5)/16).
 That vanilla term is the emissive output (scaled so the host's exposure maps it 1:1); the UE sun adds a weighted
 direct-light/contact-shadow layer through BaseColor, masked by Java sky light so caves are never sunlit."""
-import unreal
+import unreal, os
+from pathlib import Path
 
 MEL = unreal.MaterialEditingLibrary
 EAL = unreal.EditorAssetLibrary
@@ -17,7 +18,9 @@ WHITE = unreal.load_asset('/Engine/EngineResources/WhiteSquareTexture')
 def fresh(name):
     path = FOLDER + '/' + name
     if EAL.does_asset_exist(path):
-        EAL.delete_asset(path)
+        mat = unreal.load_asset(path)
+        MEL.delete_all_material_expressions(mat)
+        return mat
     return tools.create_asset(name, FOLDER, unreal.Material, unreal.MaterialFactoryNew())
 
 
@@ -100,10 +103,122 @@ def tex_param(m, name, x, y, coord=0, split=False):
 
 
 def finish(m, name):
-    MEL.recompile_material(m)
-    EAL.save_asset(FOLDER + '/' + name)
+    if not (os.getenv('CRB_ART_ONLY') or os.getenv('CRB_GEAR_ONLY')):
+        MEL.recompile_material(m)
+    assert EAL.save_loaded_asset(m, only_if_is_dirty=False)
     unreal.log('CRB ASSET OK ' + name)
 
+
+
+def carved(m, pigment, vertex, alpha):
+    def custom(code, typ, y, **ports):
+        args=[]
+        for name in ports:
+            arg=unreal.CustomInput()
+            arg.set_editor_property('input_name',name)
+            args.append(arg)
+        expr=node(m,unreal.MaterialExpressionCustom,-650,y,code=code,inputs=args,
+                  output_type=getattr(unreal.CustomMaterialOutputType,'CMOT_FLOAT'+typ))
+        for name,source in ports.items():
+            src,pin=source if isinstance(source,tuple) else (source,'')
+            link(src,pin,expr,name)
+        return expr
+    common=dict(Tag=node(m,unreal.MaterialExpressionTextureCoordinate,-1260,-750,coordinate_index=3),
+                Pos=node(m,unreal.MaterialExpressionWorldPosition,-1260,-920),
+                Clock=node(m,unreal.MaterialExpressionTime,-1260,-1100))
+    # Derive the actual geometric normal in the pixel stage, independent of normal mapping.
+    geo = custom('''
+float3 n=cross(ddy(P),ddx(P));
+return n*rsqrt(max(1.e-16,dot(n,n)))*sign(dot(n,V));
+''','3',-1830,P=common['Pos'],V=node(m,unreal.MaterialExpressionCameraVectorWS,-1260,-1930))
+    finish_color=custom(Path(__file__).with_name('Hollow.ush').read_text(),'4',-990,
+        Pigment=pigment,Face=geo,
+        Sight=node(m,unreal.MaterialExpressionCameraVectorWS,-1260,-1510),
+        Cam=node(m,unreal.MaterialExpressionCameraPositionWS,-1260,-1700),**common)
+    mine=node(m,unreal.MaterialExpressionVectorParameter,-1340,-2520,parameter_name='MineCenter',default_value=unreal.LinearColor(0,0,0,0))
+    finish_color=custom(Path(__file__).with_name('Lapidary.ush').read_text(),'4',-2520,
+        Ground=finish_color,Paint=vertex,Point=common['Pos'],Tag=common['Tag'],Clock=common['Clock'],
+        Mine=mine,Stage=(mine,'A'),Nrm=geo,EyePos=node(m,unreal.MaterialExpressionCameraPositionWS,-1440,-2700),
+        Ray=node(m,unreal.MaterialExpressionCameraVectorWS,-1440,-2910))
+    alpha=custom('return Tag.x>=59.5?(abs(Tag.x-79.)<.5?.64:((abs(Tag.x-128.5)<.7&&Tag.y<12.)?.22:1.)):Coverage;','1',-2850,
+        Tag=common['Tag'],Coverage=alpha)
+    drift=custom('''
+float w=round(Tag.x);
+if(w==148 && Tag.y>=69 && Tag.y<=73){
+    float2 p=BookXY;
+    float lift=4.*sin(Clock*1.62);
+    if(Tag.y==73){
+        // Each strip moves around the spine with a small delay at the outer edge.
+        float u=p.y/32.;
+        float phase=1.-abs(frac(Clock*.192)*2.-1.);
+        float t=smoothstep(.29,.83,phase-.12*u);
+        float angle=3.14159265*t;
+        p.y*=cos(angle);
+        lift+=BookXY.y*(.82-.18*u)*sin(angle);
+    }
+    float yaw=.47*sin(Clock*.76)+.13*sin(Clock*1.43);
+    float2 rotated=float2(p.x*cos(yaw)-p.y*sin(yaw),p.y*cos(yaw)+p.x*sin(yaw));
+    return float3(rotated-BookXY,lift-.22*p.x);
+}
+float bend=w==41?saturate(frac(Pos.z*.01+.002)*5.):w==7?.23:0.;
+if(w>=97&&w<=104)bend=.29;
+float gust=Clock*1.87+dot(Pos.xy,float2(.0081,.0032));
+return float3(sin(gust)+.44*sin(2.13*gust+Clock),.45*cos(gust*.86),0)*bend*3.4;
+''','3',-1430,BookXY=node(m,unreal.MaterialExpressionTextureCoordinate,-1260,-3100,coordinate_index=2),**common)
+    if m.get_editor_property('blend_mode') == unreal.BlendMode.BLEND_MASKED:
+        to_prop(drift,'',unreal.MaterialProperty.MP_WORLD_POSITION_OFFSET)
+    # The sidecar shares Minecraft's stitched atlas UVs. Normal XY, perceptual
+    # smoothness and metal coverage are packed into a single colour sample.
+    details=tex_param(m,'PackFinish',-2020,-3200,split=True)
+    enabled=scalar(m,'UsePackFinish',0.,-2020,-3020)
+    finish_ports=dict(SurfaceMap=(details,'RGB'),MetalMask=(details,'A'),UsePack=enabled,Family=common['Tag'])
+    spec=custom("""
+float s=SurfaceMap.b;
+s=s<=.0031308 ? 12.92*s : 1.055*pow(max(.000001,s),1./2.4)-.055;
+float t=UsePack*(Family.x<.5);
+return float2(lerp(Old.a,clamp(1.-s,.115,.96),t),saturate(MetalMask*t)*.86);
+""",'2',-3540,Old=(finish_color,''),**finish_ports)
+    for channel,prop in ((0,unreal.MaterialProperty.MP_ROUGHNESS),(1,unreal.MaterialProperty.MP_METALLIC)):
+        port=node(m,unreal.MaterialExpressionComponentMask,-460,-3230-channel*120,r=channel==0,g=channel==1,b=False,a=False)
+        link(spec,'',port,'')
+        to_prop(port,'',prop)
+    for rgb in (True,False):
+        mask=node(m,unreal.MaterialExpressionComponentMask,-350,-940 if rgb else -720,r=rgb,g=rgb,b=rgb,a=not rgb)
+        link(finish_color,'',mask,'')
+        if rgb: result=mask
+
+    if m.get_editor_property('blend_mode') == unreal.BlendMode.BLEND_MASKED:
+        m.set_editor_property('tangent_space_normal',False)
+        relief=custom(Path(__file__).with_name('Relief.ush').read_text(),'3',-2260,
+                      P=common['Pos'],Geo=geo,Surface=finish_color,LabelUV=common['Tag'],
+                      CoarseUV=node(m,unreal.MaterialExpressionTextureCoordinate,-1820,-3400,coordinate_index=0),
+                      FineUV=node(m,unreal.MaterialExpressionTextureCoordinate,-1820,-3600,coordinate_index=2),
+                      FinishRGB=(details,'RGB'),PackOn=enabled,
+                      EyePos=node(m,unreal.MaterialExpressionCameraPositionWS,-1260,-2250))
+        to_prop(relief,'',unreal.MaterialProperty.MP_NORMAL)
+    # Room bounds are in rebased UE centimetres. A zero height disables the pass.
+    room=node(m,unreal.MaterialExpressionVectorParameter,-1550,-3490,parameter_name='RoomMid',default_value=unreal.LinearColor(0,0,0,0))
+    span=node(m,unreal.MaterialExpressionVectorParameter,-1550,-3610,parameter_name='RoomSpan',default_value=unreal.LinearColor(0,0,0,0))
+    view=dict(P=common['Pos'],Room=room,Span=span)
+    alpha=custom("""
+if (Span.z<1.) return A;
+float3 q=P-Room;
+float2 d=abs(q.xy)-Span.xy;
+// Cut the roof and upper walls. Keep a low rim on the camera side.
+float2 side=(Camera-Room).xy;
+bool front=(d.x>0 && side.x*q.x>0) || (d.y>0 && side.y*q.y>0);
+float h=front?82.:Span.z;
+return q.z>h?0.:A;
+""","1",-3740,A=alpha,Camera=node(m,unreal.MaterialExpressionCameraPositionWS,-1600,-3820),**view)
+    result=custom("""
+if(Span.z<1.)return C;
+float2 d=abs(P.xy-Room.xy)-Span.xy;
+float dist=max(d.x,d.y);
+float3 ash=float3(.028,.034,.043)+dot(C,float3(.2126,.7152,.0722))*.18;
+float3 chamber=C*float3(1.14,1.06,.95);
+return lerp(chamber,ash,smoothstep(72.,108.,dist));
+""","3",-4010,C=result,**view)
+    return result,alpha
 
 def block(name, translucent):
     m = fresh(name)
@@ -123,11 +238,28 @@ def block(name, translucent):
     vc_rgb = srgb(m, vc, '', -1400, 200)
     vc_a = srgb(m, vc, 'A', -1400, 300)
     tinted = mul(m, albedo, '', vc_rgb, '', -850, -220)           # atlas * biome tint
+    tinted,alpha = carved(m,tinted,vc,alpha)
     shaded = mul(m, tinted, '', vc_a, '', -650, -220)             # * vanilla face shade/AO (vertex alpha)
     lm = tex_param(m, 'Lightmap', -1400, 420, coord=1)            # Minecraft LightTexture at (block, sky)
     use_lm = scalar(m, 'UseLightmap', 1.0, -1100, 600)
     lm_sel = lerp(m, white, '', lm, 'RGB', use_lm, '', -850, 420)
-    vanilla = mul(m, shaded, '', lm_sel, '', -450, -100)          # == vanilla terrain colour
+    # Preserve local lamps at night while allowing directional light to sculpt daylight.
+    light_ports=[]
+    for port in ('LightUV','MapLight'):
+        light_input=unreal.CustomInput()
+        light_input.set_editor_property('input_name',port)
+        light_ports.append(light_input)
+    irradiance=node(m,unreal.MaterialExpressionCustom,-620,400,code='''
+float exterior=smoothstep(.55,.98,LightUV.y);
+float lamp=smoothstep(.46,.98,LightUV.x);
+float daylight=smoothstep(.11,.68,MapLight.b)*exterior;
+float3 bounce=lerp(float3(.87,.93,1.04),float3(.41,.52,.65),daylight);
+return MapLight.rgb*lerp(bounce,float3(1.53,1.04,.69),lamp*(1.-daylight*.68));
+''',output_type=unreal.CustomMaterialOutputType.CMOT_FLOAT3,
+        inputs=light_ports)
+    link(node(m,unreal.MaterialExpressionTextureCoordinate,-1120,710,coordinate_index=1),'',irradiance,'LightUV')
+    link(lm_sel,'',irradiance,'MapLight')
+    vanilla = mul(m, shaded, '', irradiance, '', -450, -100)          # == vanilla terrain colour
     e_scale = scalar(m, 'EmissiveScale', 3183.0, -450, 120)
     v_weight = scalar(m, 'VanillaWeight', 0.85, -450, 220)
     e1 = mul(m, vanilla, '', e_scale, '', -200, -100)
@@ -147,7 +279,7 @@ def block(name, translucent):
     b1 = mul(m, tinted, '', sun_w, '', -450, 600)
     base = mul(m, b1, '', sky, '', -200, 600)
     to_prop(mul(m, base, '', keep, '', 300, 600), '', unreal.MaterialProperty.MP_BASE_COLOR)
-    to_prop(node(m, unreal.MaterialExpressionConstant, -200, 800, r=0.9), '', unreal.MaterialProperty.MP_ROUGHNESS)
+
     to_prop(node(m, unreal.MaterialExpressionConstant, -200, 880, r=0.25), '', unreal.MaterialProperty.MP_SPECULAR)
     to_prop(alpha, '', unreal.MaterialProperty.MP_OPACITY if translucent else unreal.MaterialProperty.MP_OPACITY_MASK)
     finish(m, name)
@@ -173,14 +305,46 @@ def entity(name, translucent):
     bright = scalar(m, 'Bright', 1.0, -700, 200)
     e_scale = scalar(m, 'EmissiveScale', 3183.0, -700, 300)
     v_weight = scalar(m, 'VanillaWeight', 0.85, -700, 400)
-    e1 = mul(m, col, '', bright, '', -450, -200)
+    def custom(code, typ, y, **ports):
+        args=[]
+        for name in ports:
+            arg=unreal.CustomInput()
+            arg.set_editor_property('input_name',name)
+            args.append(arg)
+        expr=node(m,unreal.MaterialExpressionCustom,-650,y,code=code,inputs=args,
+                  output_type=getattr(unreal.CustomMaterialOutputType,'CMOT_FLOAT'+typ))
+        for name,source in ports.items():
+            src,pin=source if isinstance(source,tuple) else (source,'')
+            link(src,pin,expr,name)
+        return expr
+    gear = scalar(m,'Gear',0.,-1000,850)
+    c0=node(m,unreal.MaterialExpressionTextureCoordinate,-1200,930,coordinate_index=0)
+    c2=node(m,unreal.MaterialExpressionTextureCoordinate,-1200,1010,coordinate_index=2)
+    reflection=node(m,unreal.MaterialExpressionReflectionVectorWS,-1200,1150)
+    finish_gear=custom(Path(__file__).with_name('Armory.ush').read_text(),'4',850,Albedo=col,Kind=gear,Coarse=c0,Fine=c2)
+    col=custom('return Surface.rgb;','3',1060,Surface=finish_gear)
+    rough=custom('return abs(Surface.w);','1',1170,Surface=finish_gear)
+    metal=custom('return Surface.w<0.?0.78:0.;','1',1290,Surface=finish_gear)
+    to_prop(rough,'',unreal.MaterialProperty.MP_ROUGHNESS)
+    to_prop(metal,'',unreal.MaterialProperty.MP_METALLIC)
+    # The sky highlight is camera dependent and separate from base color.
+    # Scale with the same light level as the skin for interiors and night.
+    lit=custom('''
+float smoothness=saturate((.5-abs(Surface.w))*2.6);
+float3 r=normalize(Reflected);
+float sky=exp2(-abs(r.z-.13)*9.);
+float streak=exp2(-abs(r.z+.34*r.x-.24)*32.);
+float sun=pow(saturate(dot(r,normalize(float3(.36,-.83,.43)))),54.);
+float3 tint=Surface.w<0.?lerp(float3(1.,1.,1.),Surface.rgb,.52):float3(1.,1.,1.);
+return Surface.rgb+tint*(smoothness*(.12*sky+.38*streak+.94*sun));
+''','3',1430,Surface=finish_gear,Reflected=reflection)
+    e1 = mul(m, lit, '', bright, '', -450, -200)
     e2 = mul(m, e1, '', e_scale, '', -250, -200)
     emissive = mul(m, e2, '', v_weight, '', -50, -200)
     to_prop(emissive, '', unreal.MaterialProperty.MP_EMISSIVE_COLOR)
     sun_w = scalar(m, 'SunWeight', 0.3, -450, 400)
     base = mul(m, col, '', sun_w, '', -250, 300)
     to_prop(base, '', unreal.MaterialProperty.MP_BASE_COLOR)
-    to_prop(node(m, unreal.MaterialExpressionConstant, -250, 500, r=0.85), '', unreal.MaterialProperty.MP_ROUGHNESS)
     to_prop(alpha, '', unreal.MaterialProperty.MP_OPACITY if translucent else unreal.MaterialProperty.MP_OPACITY_MASK)
     finish(m, name)
 
@@ -294,22 +458,26 @@ def vertex_color_lit():
     finish(m, name)
 
 
-block('M_CrbBlock', False)
-block('M_CrbBlockTranslucent', True)
-entity('M_CrbEntity', False)
-entity('M_CrbEntityTranslucent', True)
-particle()
-unlit_color('M_CrbEmissive', unreal.BlendMode.BLEND_ADDITIVE, 4500.0)
-sky_dome()
-vertex_color_lit()
-outline()
-tonemap()
-
-MAP = FOLDER + '/HostWorld'
-if EAL.does_asset_exist(MAP):
-    assert unreal.EditorLevelLibrary.load_level(MAP)
+if os.getenv('CRB_GEAR_ONLY'):
+    entity('M_CrbEntity',False)
 else:
-    assert unreal.EditorLevelLibrary.new_level(MAP)
-assert not any(isinstance(a, (unreal.StaticMeshActor, unreal.Brush)) for a in unreal.EditorLevelLibrary.get_all_level_actors())
-assert unreal.EditorLevelLibrary.save_current_level()
+    block('M_CrbBlock', False)
+    block('M_CrbBlockTranslucent', True)
+    if not os.getenv('CRB_ART_ONLY'):
+        entity('M_CrbEntity', False)
+        entity('M_CrbEntityTranslucent', True)
+        particle()
+        unlit_color('M_CrbEmissive', unreal.BlendMode.BLEND_ADDITIVE, 4500.0)
+        sky_dome()
+        vertex_color_lit()
+        outline()
+        tonemap()
+
+        MAP = FOLDER + '/HostWorld'
+        if EAL.does_asset_exist(MAP):
+            assert unreal.EditorLevelLibrary.load_level(MAP)
+        else:
+            assert unreal.EditorLevelLibrary.new_level(MAP)
+        assert not any(isinstance(a, (unreal.StaticMeshActor, unreal.Brush)) for a in unreal.EditorLevelLibrary.get_all_level_actors())
+        assert unreal.EditorLevelLibrary.save_current_level()
 unreal.log('CRB ASSETS COMPLETE')

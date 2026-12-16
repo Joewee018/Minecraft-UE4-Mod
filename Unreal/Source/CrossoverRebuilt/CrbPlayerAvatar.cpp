@@ -264,7 +264,7 @@ USkeletalMeshComponent* FCrbPlayerAvatar::MakeMeshComponent(const TCHAR* Name, U
 float FCrbPlayerAvatar::ClipLength(ECrbClip C) const
 {
 	const UAnimSequence* S = Clips[(int32)C];
-	return S ? S->SequenceLength : 0.f;
+	return S ? S->GetPlayLength() : 0.f;
 }
 
 int32 FCrbPlayerAvatar::VisibleEnemies() const

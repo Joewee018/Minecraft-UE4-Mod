@@ -54,6 +54,7 @@ public final class EldenCombat {
     public static final String DUMMY_TAG = "crb_ec_dummy";
     private static final UUID SLOW_ID = UUID.fromString("ec1d0e1d-0000-4e1d-8000-00000000ec01");
 
+    private static final int FOLLOW_TICKS=16;
     public enum Act { IDLE, LIGHT, HEAVY, CHARGE, DODGE, BACKSTEP, BLOCK, PARRY, GUARD_BREAK, STAGGER, RIPOSTE, DEAD }
 
     static final class S {
@@ -62,6 +63,11 @@ public final class EldenCombat {
         volatile long inLight = -1, inHeavy = -1, inParry = -1, inDodge = -1, inLock = -1, inSwitch = -1;
         volatile boolean heavyHeld, blockHeld; volatile float fwd, strafe, camYaw;
         long seenLight = -1, seenHeavy = -1, seenParry = -1, seenDodge = -1, seenLock = -1, seenSwitch = -1;
+        UUID incoming;
+        int wind, recover, attackIndex, attackEntity=-1, evadeBonus;
+        boolean resolving, scripted;
+        UUID challenger; int remaining; long beatSwing=-1, landed=-1; boolean perfect;
+        boolean exhausted; int counterTicks; String motion = "";
         int bufLight, bufHeavy, bufDodge, bufParry;
         // action
         Act act = Act.IDLE; int t, len, combo, chargeTicks; boolean heavy; ECWeapon weapon = ECWeapon.FIST; double mv; float charge;
@@ -139,20 +145,103 @@ public final class EldenCombat {
         if (players.isEmpty()) { if (VIEW.on) publish(server); if (!mobs.isEmpty() || !dummies.isEmpty()) cleanupWorld(server); return; }
         for (S s : players.values()) {
             ServerPlayer p = server.getPlayerList().getPlayer(s.id);
-            if (p != null) tickPlayer(p, s);
+            if (p != null) { tickPlayer(p, s); tickThreat(p,s); }
         }
         tickMobs(server);
         publish(server);
     }
 
+    // Defer one real zombie attack. The original method still owns difficulty,
+    // effects, armor and knockback. Do not manufacture an extra hit on timeout.
+    public boolean prepareStrike(Mob m, ServerPlayer p, boolean scripted) {
+        S s=players.get(p.getUUID());
+        if(s==null || s.resolving || p.isCreative() || p.isSpectator() || !p.isAlive()
+                || (!scripted && m.isNoAi()))return false;
+        if(s.incoming!=null)return s.incoming.equals(m.getUUID());
+        if(m.getUUID().equals(s.challenger))return true;
+        MP state=mobs.get(m.getUUID());
+        if(state!=null && state.stagger>0)return true;
+        s.incoming=m.getUUID();
+        s.attackEntity=m.getId(); s.attackIndex++;
+        s.wind=14; s.recover=0; s.scripted=scripted;
+        sound(p,SoundEvents.ARMOR_EQUIP_LEATHER,.46f,.69f);
+        return true;
+    }
+    private void resolve(Mob m,ServerPlayer p,S s) {
+        s.resolving=true;
+        try {
+            m.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+            m.doHurtTarget(p);
+        } finally { s.resolving=false; }
+    }
+    private void tickThreat(ServerPlayer p,S s){
+        if(s.recover>0 && --s.recover==0)s.attackEntity=-1;
+        if(s.incoming==null)return;
+        Entity source=p.serverLevel().getEntity(s.incoming);
+        MP state=mobs.get(s.incoming);
+        if(!(source instanceof Mob m) || !m.isAlive() || !p.isAlive() || p.isSpectator() || p.isCreative()
+                || !m.canAttack(p) || !m.hasLineOfSight(p) || m.distanceTo(p)>5
+                || (!s.scripted && m.getTarget()!=p) || (state!=null && state.stagger>0)){
+            s.wind=0;s.incoming=null;s.attackEntity=-1;return;
+        }
+        if(--s.wind>0)return;
+        s.incoming=null;s.recover=9;
+        // Late rolls and backsteps can physically leave reach before contact.
+        if((s.act==Act.DODGE || s.act==Act.BACKSTEP) && iframes(s) && s.t<=6){
+            s.dodgeSeq++;s.counterTicks=18;s.evadeBonus=18;
+            s.stamina=Math.min(s.maxStamina,s.stamina+5);
+            event(s,"DODGED"); sound(p,SoundEvents.PLAYER_ATTACK_SWEEP,.52f,1.44f);
+            m.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+        }else if(m.distanceTo(p)<=2.45)resolve(m,p,s);
+    }
+
     private boolean edge(long in, long seen) { return in >= 0 && seen >= 0 && in > seen; }
 
     private void tickPlayer(ServerPlayer p, S s) {
-        if (p.isDeadOrDying()) { if (s.act != Act.DEAD) { s.act = Act.DEAD; s.t = 0; s.lockId = -1; s.deathSeq++; event(s, "YOU DIED"); } slow(p, s, ""); return; }
+        if(s.evadeBonus>0)--s.evadeBonus;
+        if (s.counterTicks>0) --s.counterTicks;
+        if (p.isDeadOrDying()) { s.counterTicks=s.evadeBonus=s.wind=s.recover=0; s.incoming=null; s.attackEntity=-1; s.motion=""; s.challenger=null; s.remaining=0; s.bufHeavy=s.bufLight=s.bufDodge=s.bufParry=0; if (s.act != Act.DEAD) { s.act = Act.DEAD; s.t = 0; s.lockId = -1; s.deathSeq++; event(s, "YOU DIED"); } slow(p, s, ""); return; }
         if (s.act == Act.DEAD) { s.act = Act.IDLE; s.stamina = s.maxStamina; s.poise = s.maxPoise; }
         // ---- input edges -> short buffers (Elden-style input buffering)
-        if (edge(s.inLight, s.seenLight)) s.bufLight = 8;
-        if (edge(s.inHeavy, s.seenHeavy)) s.bufHeavy = 8;
+        boolean pressed=edge(s.inLight,s.seenLight);
+        if(s.challenger!=null && (edge(s.inDodge,s.seenDodge)||edge(s.inParry,s.seenParry)) && !s.exhausted && s.stamina>0){
+            s.challenger=null;
+            idle(s);
+        }
+        if(s.challenger!=null) {
+            Entity target=p.serverLevel().getEntity(s.challenger);
+            if(!(target instanceof Mob mob) || !mob.isAlive() || s.act!=Act.LIGHT ||
+                mob.distanceTo(p)>s.weapon.reach+.35 || !mob.hasLineOfSight(p)) {
+                s.challenger=null;
+            } else if(pressed && s.stamina>0 && ECWeapon.of(p.getMainHandItem())==s.weapon) {
+                s.beatSwing=s.swingSeq;
+                s.challenger=null;
+                s.t=s.aw+s.aa+1;
+            } else if(--s.remaining<=0) {
+                s.challenger=null;
+                idle(s);
+                if(s.incoming==null && mob.distanceTo(p)<=3 && mob.canAttack(p) && !p.isCreative() && !p.isSpectator()){
+                    float hp=p.getHealth();
+                    resolve(mob,p,s);
+                    if(p.getHealth()<hp && !p.isDeadOrDying()){
+                        start(s,Act.STAGGER,12,0);
+                        event(s,"MISS");
+                    }
+                }
+            } else {
+                // Keep the contact pose while the player chooses. Consume unrelated inputs.
+                s.seenHeavy=s.inHeavy; s.seenDodge=s.inDodge; s.seenParry=s.inParry;
+                s.seenLight=s.inLight;
+                return;
+            }
+        }
+        if(pressed) s.bufLight=8;
+        if (edge(s.inHeavy, s.seenHeavy)) {
+            // The longer roll can have more than eight recovery ticks left at contact.
+            // Buffer the counter until the cancel frame without extending its reward window.
+            s.bufHeavy=s.evadeBonus>0 && s.act==Act.DODGE
+                    ? Math.min(s.evadeBonus,Math.max(8,s.len-s.t-2)) : 8;
+        }
         if (edge(s.inDodge, s.seenDodge)) s.bufDodge = 6;
         if (edge(s.inParry, s.seenParry)) s.bufParry = 6;
         if (edge(s.inLock, s.seenLock)) toggleLock(p, s);
@@ -172,7 +261,7 @@ public final class EldenCombat {
             default -> { }
         }
         // ---- start the next action (dodge > parry > attacks > guard)
-        if (canAct(s)) {
+        if (canAct(s) && !s.exhausted) {
             if (s.bufDodge > 0 && s.stamina > 0) startDodge(p, s);
             else if (s.bufParry > 0 && s.stamina > 0) start(s, Act.PARRY, 16, 0);
             else if ((s.bufLight > 0 || s.bufHeavy > 0) && s.stamina > 0) {
@@ -186,11 +275,14 @@ public final class EldenCombat {
         s.bufLight = Math.max(0, s.bufLight - 1); s.bufHeavy = Math.max(0, s.bufHeavy - 1);
         s.bufDodge = Math.max(0, s.bufDodge - 1); s.bufParry = Math.max(0, s.bufParry - 1);
         // ---- stamina / poise recovery
-        if (p.isSprinting() && s.act == Act.IDLE && !p.isCreative()) { s.stamina -= 0.35f; s.staminaDelay = Math.max(s.staminaDelay, 10); if (s.stamina <= 0) p.setSprinting(false); }
+        if (!s.exhausted && p.isSprinting() && s.act == Act.IDLE && !p.isCreative()) { s.stamina -= 0.68f; s.staminaDelay = Math.max(s.staminaDelay, 10); if (s.stamina <= 0) p.setSprinting(false); }
         if (s.staminaDelay > 0) s.staminaDelay--;
         else if (s.act == Act.IDLE || s.act == Act.BLOCK) s.stamina = Math.min(s.maxStamina, s.stamina + (s.act == Act.BLOCK ? 0.7f : 2.2f));
         if (s.infinite) s.stamina = s.maxStamina;
-        s.stamina = Math.max(-20, s.stamina);
+        s.stamina = Math.max(0, s.stamina);
+        if(s.stamina<=0)s.exhausted=true;
+        else if(s.stamina>=s.maxStamina*.25f)s.exhausted=false;
+        if(s.exhausted)p.setSprinting(false);
         if (s.poiseDelay > 0) s.poiseDelay--; else s.poise = Math.min(s.maxPoise, s.poise + 2f);
         // ---- lock validity
         if (s.lockId >= 0) {
@@ -199,7 +291,7 @@ public final class EldenCombat {
             else { if (p.hasLineOfSight(le)) s.lockLos = 0; else if (++s.lockLos > 60) s.lockId = -1; }
         }
         // ---- movement: slowed during commitments (attribute modifier, removed when idle / off)
-        slow(p, s, switch (s.act) { case LIGHT, HEAVY, CHARGE, RIPOSTE, PARRY, GUARD_BREAK, STAGGER -> "attack"; case BLOCK -> "guard"; default -> ""; });
+        slow(p, s, s.exhausted ? "guard" : switch (s.act) { case LIGHT, HEAVY, CHARGE, RIPOSTE, PARRY, GUARD_BREAK, STAGGER -> "attack"; case BLOCK -> "guard"; default -> ""; });
     }
 
     private boolean canAct(S s) {
@@ -215,18 +307,32 @@ public final class EldenCombat {
     /** Elden Ring style: longer anticipation and recovery (weightier swings), same active frames. */
     private static int ringScale(S s, int ticks) { return s.ring ? Math.round(ticks * 1.35f) : ticks; }
 
-    private void idle(S s) { s.act = Act.IDLE; s.t = 0; s.len = 0; }
+    private void idle(S s) { s.motion=""; s.act = Act.IDLE; s.t = 0; s.len = 0; }
     private void start(S s, Act a, int len, int unused) { s.act = a; s.t = 0; s.len = len; s.hit.clear(); if (a == Act.PARRY) { s.stamina -= 10; s.staminaDelay = 20; s.bufParry = 0; } }
 
     // ---- attacks
     private void startAttack(ServerPlayer p, S s, boolean heavy) {
         boolean chain = (s.act == Act.LIGHT || s.act == Act.HEAVY);
         s.combo = chain ? (s.combo + 1) % Math.max(1, s.weapon.combo) : 0;
+        // Pick once at commitment. Releasing the input mid-swing cannot change the attack.
+        boolean counter = heavy && s.counterTicks>0;
+        boolean evade = counter && s.evadeBonus>0;
+        boolean finish = heavy && !counter && chain && s.act==Act.LIGHT && s.perfect && s.landed==s.swingSeq;
+        s.motion = evade ? "evade_cut" : counter ? "counter" : finish ? "finisher" : !chain && p.isSprinting() ? "running" :
+                !chain && !p.onGround() && p.fallDistance>0 && !p.isInWater() ? "falling" : "";
+        s.counterTicks=0;
+        s.perfect=chain && !heavy && s.act==Act.LIGHT && s.beatSwing==s.swingSeq && s.landed==s.swingSeq;
         s.heavy = heavy; s.chargeTicks = 0; s.charge = 0;
         s.act = heavy ? Act.HEAVY : Act.LIGHT; s.t = 0; s.hit.clear();
         s.aw = ringScale(s, heavy ? s.weapon.hw : s.weapon.lw); s.aa = heavy ? s.weapon.ha : s.weapon.la;
+        if (counter || finish) s.aw=Math.max(3,s.aw*2/3);
+        if ("running".equals(s.motion)) s.aw=Math.max(2,s.aw-2);
         s.len = s.aw + s.aa + ringScale(s, heavy ? s.weapon.hr : s.weapon.lr);
         s.mv = heavy ? s.weapon.hmv : s.weapon.lmv * (s.combo == 2 ? 1.15 : 1.0);
+        if (s.perfect) s.mv*=1.25;
+        if(finish){s.mv*=1.14; sound(p,SoundEvents.PLAYER_ATTACK_SWEEP,.7f,.62f);}
+        if (counter) { s.mv*=1.18; event(s,evade?"EVADE COUNTER":"GUARD COUNTER"); }
+        if ("falling".equals(s.motion)) s.mv*=1.12;
         float cost = s.weapon.stamina * (heavy ? 1.5f : 1f);
         s.stamina -= cost; s.staminaDelay = 22;
         s.bufLight = s.bufHeavy = 0;
@@ -236,7 +342,7 @@ public final class EldenCombat {
 
     private void tickAttack(ServerPlayer p, S s) {
         // heavy: holding the button at the end of the windup charges (up to 1 s) - Elden Ring charged R2
-        if (s.heavy && s.heavyHeld && s.t == s.aw + s.chargeTicks - 1 && s.chargeTicks < 20) {
+        if (!"finisher".equals(s.motion) && !"evade_cut".equals(s.motion) && !"counter".equals(s.motion) && s.heavy && s.heavyHeld && s.t == s.aw + s.chargeTicks - 1 && s.chargeTicks < 20) {
             s.chargeTicks++; s.len++; s.act = Act.CHARGE; s.charge = s.chargeTicks / 20f;
             if (s.chargeTicks % 5 == 0) p.serverLevel().sendParticles(ParticleTypes.ENCHANTED_HIT, p.getX(), p.getY() + 1.2, p.getZ(), 3, 0.3, 0.3, 0.3, 0.05);
             return;
@@ -287,7 +393,7 @@ public final class EldenCombat {
             if (!p.hasLineOfSight(le)) continue;
             s.hit.add(le.getId());
             float dmg = (float) (baseDamage(p, le) * s.mv * (1 + s.charge * 0.6));
-            dealDamage(p, s, le, dmg, w.poise * (s.heavy ? 1.6f + s.charge : 1f), s.heavy ? 0.7f : 0.25f, false);
+            dealDamage(p, s, le, dmg, w.poise * (s.perfect ? 1.7f : "counter".equals(s.motion) ? 2.35f : s.heavy ? 1.6f + s.charge : 1f), s.heavy ? 0.7f : 0.25f, false);
         }
     }
 
@@ -303,6 +409,19 @@ public final class EldenCombat {
         le.invulnerableTime = 0;
         float before = le.getHealth();
         if (!le.hurt(p.damageSources().playerAttack(p), dmg)) return;
+        boolean confirm=s.act==Act.LIGHT && s.landed!=s.swingSeq && le.getHealth()<before;
+        if (confirm) {
+            s.landed=s.swingSeq;
+            if(s.incoming==null && !s.perfect && s.combo==0 && le.isAlive() && le instanceof net.minecraft.world.entity.monster.Monster
+                    && s.stamina>0 && !p.isCreative() && !p.isSpectator()) {
+                s.challenger=le.getUUID(); s.remaining=FOLLOW_TICKS;
+                s.bufLight=s.bufHeavy=s.bufParry=s.bufDodge=0;
+                sound(p,SoundEvents.AMETHYST_BLOCK_HIT,.65f,1.32f);
+            }
+            if(s.perfect) {
+                sound(p,SoundEvents.EXPERIENCE_ORB_PICKUP,.48f,1.48f);
+            }
+        }
         float dealt = Math.max(0, before - le.getHealth());
         Vec3 fwd = le.position().subtract(p.position()); fwd = new Vec3(fwd.x, 0, fwd.z);
         if (knock > 0 && fwd.lengthSqr() > 1e-4) { fwd = fwd.normalize(); le.knockback(knock, -fwd.x, -fwd.z); }
@@ -323,6 +442,8 @@ public final class EldenCombat {
             return;
         }
         mobPoise(l, s, le, poiseDmg);
+        // A timed strike can also open a riposte. Keep the timing confirmation visible.
+        if(confirm && s.perfect) event(s,"PERFECT");
     }
 
     // ---- riposte (critical on a staggered enemy)
@@ -361,17 +482,49 @@ public final class EldenCombat {
         boolean back = wish.lengthSqr() < 0.04;
         if (back) { double py = Math.toRadians(p.getYRot()); wish = new Vec3(Math.sin(py), 0, -Math.cos(py)); }
         s.dodgeDir = wish.normalize();
+        s.motion = !back && s.blockHeld && hasShield(p) ? "dash" : "";
+        s.counterTicks=0;
         s.act = back ? Act.BACKSTEP : Act.DODGE; s.t = 0; s.len = back ? (s.ring ? 11 : 9) : (s.ring ? 18 : 15);
+        if ("dash".equals(s.motion)) s.len=10;
         s.stamina -= back ? 8 : 15; s.staminaDelay = 20; s.bufDodge = 0; s.dodges++;
         sound(p, SoundEvents.ARMOR_EQUIP_LEATHER, 0.8f, back ? 1.3f : 0.9f);
     }
     private boolean iframes(S s) {
-        return (s.act == Act.DODGE && s.t >= (s.ring ? 2 : 1) && s.t <= (s.ring ? 11 : 10)) || (s.act == Act.BACKSTEP && s.t >= 1 && s.t <= 6) || s.act == Act.RIPOSTE;
+        return (s.act == Act.DODGE && !"dash".equals(s.motion) && s.t >= (s.ring ? 2 : 1) && s.t <= (s.ring ? 11 : 10)) || (s.act == Act.BACKSTEP && s.t >= 1 && s.t <= 6) || s.act == Act.RIPOSTE;
+    }
+    // Probe each leading face separately. Both heights must be blocked
+    // on that face, so a step and an unrelated overhead branch do not count.
+    private static boolean rollWall(ServerPlayer p,Vec3 dir) {
+        var body=p.getBoundingBox();
+        var level=p.serverLevel();
+        for(int axis=0;axis<2;axis++) {
+            double move=axis==0?dir.x:dir.z;
+            if(Math.abs(move)<.18)continue;
+            var probe=body.deflate(.015,0,.015).move(axis==0?move*.12:0,0,axis==1?move*.12:0);
+            var feet=new net.minecraft.world.phys.AABB(probe.minX,body.minY+.25,probe.minZ,probe.maxX,body.minY+.7,probe.maxZ);
+            if(level.getBlockCollisions(p,feet).iterator().hasNext()
+                    && level.getBlockCollisions(p,feet.move(0,1,0)).iterator().hasNext())return true;
+        }
+        return false;
     }
     private void tickDodge(ServerPlayer p, S s) {
         boolean back = s.act == Act.BACKSTEP;
-        if (s.t <= (back ? 4 : 8)) {
-            double sp = back ? 0.42 : 0.46;
+        if(!back && !"dash".equals(s.motion) && s.t<=10 && rollWall(p,s.dodgeDir)){
+            // End the roll before damage. This also guarantees one impact per roll.
+            s.motion="wall";
+            start(s,Act.STAGGER,10,0);
+            s.staggerSeq++;
+            // A short rebound opposite travel, still constrained by vanilla collision.
+            p.setDeltaMovement(-s.dodgeDir.x*.24,p.onGround()?.115:Math.min(p.getDeltaMovement().y,0),-s.dodgeDir.z*.24);
+            p.hurtMarked=true;
+            if(!p.isCreative() && !p.isSpectator() && p.hurt(p.damageSources().generic(),1.f))
+                s.hurtSeq++;
+            sound(p,SoundEvents.PLAYER_BIG_FALL,.68f,.92f);
+            return;
+        }
+        if (s.t <= (back ? 4 : "dash".equals(s.motion) ? 5 : 8)) {
+            double sp = back ? 0.42 : "dash".equals(s.motion) ? .51 : .46;
+            sp *= 1.28 - .56*(s.t-1)/Math.max(1,back?3:"dash".equals(s.motion)?4:7);
             Vec3 v = p.getDeltaMovement();
             p.setDeltaMovement(s.dodgeDir.x * sp, Math.min(v.y, p.onGround() ? 0 : v.y), s.dodgeDir.z * sp);
             p.hurtMarked = true;
@@ -432,7 +585,11 @@ public final class EldenCombat {
         Vec3 to = direct.position().subtract(p.position()); to = new Vec3(to.x, 0, to.z);
         double y = Math.toRadians(p.getYRot());
         boolean front = to.lengthSqr() < 1e-4 || to.normalize().dot(new Vec3(-Math.sin(y), 0, Math.cos(y))) > 0.2;
-        if (parryWindow(p, s) && front) {
+        // A committed strike is announced before contact. Credit one startup tick
+        // for bridge latency only for the announced attacker, never a second mob.
+        boolean reactiveParry = s.resolving && direct.getId() == s.attackEntity
+                && s.act == Act.PARRY && s.t == 1;
+        if (front && (parryWindow(p, s) || reactiveParry)) {
             s.parrySeq++; event(s, "PARRY");
             sound(p, SoundEvents.SHIELD_BLOCK, 1f, 1.5f); sound(p, SoundEvents.ANVIL_PLACE, 0.4f, 2f);
             if (att instanceof LivingEntity le && !(direct instanceof Projectile) && le.distanceTo(p) < 5) {
@@ -441,17 +598,18 @@ public final class EldenCombat {
             }
             return 0;
         }
-        if (s.act == Act.BLOCK && front) {
+        if ((s.act == Act.BLOCK || (s.act==Act.DODGE && "dash".equals(s.motion) && s.blockHeld && hasShield(p))) && front) {
             boolean shield = hasShield(p);
             float through = amt * (shield ? 0f : 0.4f);
             s.stamina -= amt * (shield ? 3.5f : 5f) + 6; s.staminaDelay = 25; s.blockSeq++;
             sound(p, SoundEvents.SHIELD_BLOCK, 0.9f, shield ? 1f : 1.4f);
             if (att instanceof LivingEntity le && !(direct instanceof Projectile)) le.knockback(0.35, p.getX() - le.getX(), p.getZ() - le.getZ());
             if (s.stamina <= 0) {
-                s.stamina = 0; s.act = Act.GUARD_BREAK; s.t = 0; s.len = 30; s.guardBreakSeq++; event(s, "GUARD BROKEN");
+                s.counterTicks=0; s.stamina = 0; s.act = Act.GUARD_BREAK; s.t = 0; s.len = 30; s.guardBreakSeq++; event(s, "GUARD BROKEN");
                 sound(p, SoundEvents.SHIELD_BREAK, 1f, 0.9f);
                 return Math.max(through, amt * 0.5f);
             }
+            s.counterTicks=18;
             return through;
         }
         // hit: player poise (heavy attacks carry hyper armor through the windup and swing)
@@ -547,6 +705,13 @@ public final class EldenCombat {
                 return "debug flags: infinite stamina " + s.infinite + ", hitboxes " + s.hitboxes;
             }
             case "ec.kit" -> {
+                if (a.has("armor") && a.get("armor").getAsBoolean()) {
+                    ItemStack helmet=new ItemStack(Items.IRON_HELMET), chest=new ItemStack(Items.IRON_CHESTPLATE);
+                    for(ItemStack piece:new ItemStack[]{helmet,chest,new ItemStack(Items.IRON_LEGGINGS),new ItemStack(Items.IRON_BOOTS)}) {
+                        var slot=LivingEntity.getEquipmentSlotForItem(piece);
+                        if(p.getItemBySlot(slot).isEmpty()) p.setItemSlot(slot,piece);
+                    }
+                }
                 for (ItemStack st : new ItemStack[] { new ItemStack(Items.IRON_SWORD), new ItemStack(Items.IRON_AXE), new ItemStack(Items.IRON_PICKAXE),
                         new ItemStack(Items.TRIDENT), new ItemStack(Items.IRON_HOE), new ItemStack(Items.DIAMOND_SWORD) })
                     if (!p.getInventory().add(st)) p.drop(st, false);
@@ -589,6 +754,15 @@ public final class EldenCombat {
                 stagger(l, s, le, mobs.computeIfAbsent(le.getUUID(), k -> new MP(maxPoise(le))), 80, true);
                 return "staggered #" + le.getId();
             }
+            case "ec.windup" -> {
+                for(Entity e:l.getEntities(p,p.getBoundingBox().inflate(3),e->e.getTags().contains(DUMMY_TAG))){
+                    if(e instanceof net.minecraft.world.entity.monster.Zombie zombie && zombie.isAlive()){
+                        p.invulnerableTime=0;
+                        if(prepareStrike(zombie,p,true))return "windup";
+                    }
+                }
+                return "no zombie";
+            }
             case "ec.mobHit" -> {   // the nearest mob lands a real melee hit on the player (tests i-frames / guard / parry)
                 Mob best = null; double bd = 9;
                 for (Entity e : l.getEntities(p, p.getBoundingBox().inflate(8), e -> e instanceof Mob m && m.isAlive())) { double d = e.distanceTo(p); if (d < bd) { bd = d; best = (Mob) e; } }
@@ -606,6 +780,8 @@ public final class EldenCombat {
 
     // ================================================================================================= view (exported by the client thread as "ec")
     public static final class View {
+        public int attackEntity=-1, wind, recover, variant, reaction;
+        String motion="";
         boolean on; String act = "IDLE"; int t, len, combo, w, a; float charge; String weapon = "fist", item = ""; boolean shield, iframes, parry;
         float stamina, maxStamina, poise, maxPoise, hp, maxHp; long runes; int attacks, hits, dodges;
         int lockId = -1; double lx, ly, lz; float lh, lw, lhp, lmax, lpoise, lpmax; boolean lstagger; String lname = "";
@@ -619,7 +795,10 @@ public final class EldenCombat {
         if (s == null) { if (VIEW.on) VIEW = new View(); return; }
         ServerPlayer p = server.getPlayerList().getPlayer(s.id);
         View v = new View();
-        v.on = true; v.act = s.act.name(); v.t = s.t; v.len = s.len; v.combo = s.combo; v.w = windup(s); v.a = active(s); v.charge = s.charge; v.weapon = s.weapon.key;
+        v.attackEntity=s.attackEntity; v.wind=s.wind; v.recover=s.recover; v.variant=s.attackIndex%3;
+        v.reaction=s.wind>0?s.wind:!s.exhausted && (s.act==Act.BLOCK || s.act==Act.IDLE || s.act==Act.DODGE || s.act==Act.BACKSTEP)?-s.counterTicks:0;
+        v.motion = s.motion; v.on = true; v.act = s.act.name(); v.t = s.t; v.len = s.len; v.combo = s.combo; v.w = windup(s); v.a = active(s); v.charge = s.charge; v.weapon = s.weapon.key;
+        if(s.challenger!=null) { v.act="FOLLOW"; v.t=FOLLOW_TICKS-s.remaining; v.len=FOLLOW_TICKS; }
         v.stamina = s.stamina; v.maxStamina = s.maxStamina; v.poise = s.poise; v.maxPoise = s.maxPoise; v.runes = s.runes;
         v.attacks = s.attacks; v.hits = s.hits; v.dodges = s.dodges; v.iframes = iframes(s);
         if (p != null) {
@@ -642,7 +821,8 @@ public final class EldenCombat {
     public static JsonObject viewJson() {
         View v = VIEW; JsonObject j = new JsonObject();
         j.addProperty("on", v.on); if (!v.on) return j;
-        j.addProperty("act", v.act); j.addProperty("t", v.t); j.addProperty("w", v.w); j.addProperty("a", v.a); j.addProperty("len", v.len); j.addProperty("combo", v.combo); j.addProperty("charge", v.charge);
+        j.addProperty("reaction", v.reaction);
+        j.addProperty("motion", v.motion); j.addProperty("act", v.act); j.addProperty("t", v.t); j.addProperty("w", v.w); j.addProperty("a", v.a); j.addProperty("len", v.len); j.addProperty("combo", v.combo); j.addProperty("charge", v.charge);
         j.addProperty("weapon", v.weapon); j.addProperty("item", v.item); j.addProperty("shield", v.shield); j.addProperty("iframes", v.iframes); j.addProperty("parry", v.parry);
         j.addProperty("stamina", v.stamina); j.addProperty("maxStamina", v.maxStamina); j.addProperty("poise", v.poise); j.addProperty("maxPoise", v.maxPoise);
         j.addProperty("hp", v.hp); j.addProperty("maxHp", v.maxHp); j.addProperty("runes", v.runes);

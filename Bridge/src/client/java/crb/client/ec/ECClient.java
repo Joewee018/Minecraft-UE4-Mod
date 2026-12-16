@@ -24,6 +24,7 @@ public final class ECClient {
 
     public static JsonObject export(Minecraft mc) {
         JsonObject j = crb.ec.EldenCombat.viewJson();
+        j.addProperty("travelEnergy",crb.client.Parkour.energy());
         if (!j.get("on").getAsBoolean() || mc.player == null) return j;
         ItemStack st = mc.player.getMainHandItem();
         if (!st.isEmpty() && (n++ % 10) == 0) {

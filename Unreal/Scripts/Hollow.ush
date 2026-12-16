@@ -1,0 +1,33 @@
+// Small terrain path. Keep atlas coverage independent of material detail.
+float3 base=Pigment.rgb;
+int k=int(round(Tag.x));
+if(k==0||k>=60)return float4(base,.90);
+float2 plane=abs(Face.z)>.6?Pos.xy:float2(abs(Face.x)>.6?Pos.y:Pos.x,Pos.z);
+float2 cell=frac(plane*.01);
+float border=min(min(cell.x,cell.y),min(1.-cell.x,1.-cell.y));
+float fade=1.-smoothstep(650.,2350.,length(Cam-Pos));
+float2 q=floor(plane*.52);
+float3 u=frac(q.xyx*float3(.1031,.103,.0973));
+u+=dot(u,u.yzx+33.33);
+float grain=frac((u.x+u.y)*u.z);
+float3 paint=base*(.865+.24*grain);
+float rough=.83;
+if(k==41){
+    float tip=saturate(frac(Pos.z*.01+.002)*5.);
+    return float4(lerp(float3(.035,.075,.012),float3(.38,.57,.09),tip)*(.82+.26*grain),.75);
+}
+if(k>=49&&k<=52){
+    float3 gem=k==49?float3(.83,.46,.255):k==50?float3(.03,.85,1.):
+            k==51?float3(1.,.012,.005):float3(1.,.59,.055);
+    return float4(gem*(.53+.61*abs(Face.z)+.22*grain),.19);
+}
+if(k==5||k==6||k==29){
+    float a=k==6?plane.y:plane.x;
+    paint*=float3(1.08,.95,.83)*(.89+.18*sin(a*2.7+sin(plane.y*.085)));
+    rough=.68;
+}else if(k==3||k==4||k==25||k==30||k==13){
+    paint*=.67+.33*smoothstep(.0,.026,border);
+    if(k==13)rough=.29;
+}else if(k==16||k==32)rough=.17;
+else if(k==18||k==19||k==24)paint*=1.+float3(1.35,.75,.24)*smoothstep(.26,.86,base.r);
+return float4(lerp(base,paint,fade),rough);

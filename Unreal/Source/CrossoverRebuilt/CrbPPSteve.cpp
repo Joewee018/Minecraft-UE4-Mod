@@ -40,7 +40,7 @@ void FCrbPPAnimProxy::PostUpdate(UAnimInstance* InAnimInstance) const
 	CastChecked<UCrbPPAnimInstance>(InAnimInstance)->Debug = Debug;
 }
 
-float FCrbPPAnimProxy::Len(ECrbPPClip C) const { const UAnimSequence* S = Clips[(int32)C]; return S ? FMath::Max(0.05f, S->SequenceLength) : 1.f; }
+float FCrbPPAnimProxy::Len(ECrbPPClip C) const { const UAnimSequence* S = Clips[(int32)C]; return S ? FMath::Max(0.05f, S->GetPlayLength()) : 1.f; }
 
 void FCrbPPAnimProxy::Start(ECrbPPClip C, bool bLoop, float Fade)
 {
@@ -100,7 +100,7 @@ void FCrbPPAnimProxy::Sample(ECrbPPClip C, float Time, bool bLoop, FPoseContext&
 	const UAnimSequence* Sq = Clips[(int32)C];
 	if (!Sq || Sq->GetSkeleton() != Mine) Sq = Clips[(int32)ECrbPPClip::Idle];
 	if (!Sq || Sq->GetSkeleton() != Mine) { Out.ResetToRefPose(); return; }
-	const float L = FMath::Max(0.05f, Sq->SequenceLength);
+	const float L = FMath::Max(0.05f, Sq->GetPlayLength());
 	const float Tm = bLoop ? FMath::Fmod(FMath::Max(0.f, Time), L) : FMath::Clamp(Time, 0.f, L);
 	FAnimationPoseData Data(Out);
 	Sq->GetAnimationPose(Data, FAnimExtractContext(Tm, false));

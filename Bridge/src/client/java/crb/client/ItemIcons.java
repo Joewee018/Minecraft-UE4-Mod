@@ -18,7 +18,7 @@ import java.util.List;
  * producing the exact hotbar/inventory icons (3D block items, tints, durability-independent). Render thread only.
  */
 public final class ItemIcons {
-    public static final int CELL = 32, COLS = 16, ROWS = 4, WIDTH = CELL * COLS, HEIGHT = CELL * ROWS;
+    public static final int CELL = 32, COLS = 16, ROWS = 8, WIDTH = CELL * COLS, HEIGHT = CELL * ROWS;
     private static TextureTarget target;
 
     public static byte[] render(Minecraft mc, List<ItemStack> stacks) throws Exception {

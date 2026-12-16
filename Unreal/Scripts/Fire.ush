@@ -1,0 +1,74 @@
+// Reconstruct the camera and depth interval in metres relative to the fire block.
+if(Facing>0.)return 0;
+float3 d=-normalize(ViewRay);
+float path=length(ExitPos-Origin)*.01;
+float3 src=float3(PlaneXY,HeightBorn.x)-path*d;
+float3 donor=float3(Travel,Vertical.x);
+float life=HeightBorn.y<0.?4.:frac((Clock-HeightBorn.y+.022)/32.)*32.;
+float outTime=Vertical.y<0.?0.:frac((Clock-Vertical.y+.022)/32.)*32.;
+float advance=smoothstep(0.,.84,life);
+float3 head=donor*(1.-advance);
+float reach=length(donor);
+float arrival=reach>.1?advance:smoothstep(0.,.48,life);
+float power=(.13+.87*arrival)*(1.-smoothstep(0.,.32,outTime));
+float3 lower=float3(-.78,-.78,0.)+min(head,0.);
+float3 upper=float3(.78,.78,3.4)+max(head,0.);
+float3 inv=rcp(d+1e-7);
+float3 t0=(lower-src)*inv,t1=(upper-src)*inv;
+float3 tn=min(t0,t1),tf=max(t0,t1);
+float enter=max(0.,max(tn.x,max(tn.y,tn.z)));
+float stop=min(min(path,path*SceneZ/max(.01,FaceDepth)),min(tf.x,min(tf.y,tf.z)));
+if(stop<=enter)return 0;
+struct Turbulence {
+ float hash(float3 p){
+    p=frac(p*float3(.1031,.103,.0973));
+    p+=dot(p,p.yzx+33.33);
+    return frac((p.x+p.y)*p.z);
+ }
+ float n(float3 p){
+    float3 k=floor(p),u=frac(p);u=u*u*(3.-2.*u);
+    float4 a=float4(hash(k),hash(k+float3(1,0,0)),hash(k+float3(0,1,0)),hash(k+float3(1,1,0)));
+    k.z+=1.;
+    float4 b=float4(hash(k),hash(k+float3(1,0,0)),hash(k+float3(0,1,0)),hash(k+float3(1,1,0)));
+    float4 v=lerp(a,b,u.z);
+    return lerp(lerp(v.x,v.y,u.x),lerp(v.z,v.w,u.x),u.y);
+ }
+} f;
+float seed=Fuel.b*47.;
+float time=Clock+seed;
+float3 light=0.;
+float trans=1.;
+int steps=path<9.?28:(path<26.?16:9);
+float ds=(stop-enter)/steps;
+float3 p=src+d*(enter+ds*.5)-head;
+[loop] for(int i=0;i<steps;i++,p+=d*ds){
+    float z=p.z;
+    if(z<0.||z>3.4)continue;
+    float2 drift=float2(.075*sin(z*4.-time*4.)+.08,.08*cos(z*3.-time*2.7))*min(z,1.8);
+    float2 q=p.xy-drift;
+    float3 field=float3(q*3.,z*1.48-time*2.85)+seed;
+    float wind=f.n(field);
+    float fine=f.n(field*2.37+float3(time*.51,0,-time*.8));
+    float eddy=.66*wind+.34*fine;
+    float radius=length(q+float2(wind-.5,fine-.5)*(.19+.14*z));
+    // Hot wisps trace the fuel front. Cooler smoke rises after the cell goes out.
+    float heat=(.48*power-radius)*2.25-z*.94+(eddy-.42)*1.82;
+    float fire=smoothstep(.0,.38,heat)*power*(1.-smoothstep(.83,1.6,z))*smoothstep(0.,.05,z);
+    float temp=saturate(heat*.87+.12);
+    float3 col=lerp(float3(1.4,.056,.002),float3(3.8,.94,.02),smoothstep(.04,.64,temp));
+    col=lerp(col,float3(5.,3.64,1.24),smoothstep(.62,1.,temp));
+    if(Fuel.g>.5)col=lerp(float3(.015,.26,1.),float3(.42,3.3,4.6),temp);
+    float billow=f.n(float3(q*3.4+wind*.43,z*2.-time*1.63)+seed);
+    float smoke=smoothstep(.04,.48,.31+.105*z-radius+(billow-.55)*.79);
+    smoke*=smoothstep(.43,1.18,z)*(1.-smoothstep(1.55,3.34,z))*smoothstep(z*.49,z*.49+.65,life);
+    smoke*=1.-smoothstep(z*.52,z*.52+.66,outTime);
+    float wall=1.-smoothstep(.57,.78,max(abs(p.x),abs(p.y)));
+    float3 ash=lerp(float3(.78,.79,.81),float3(.012,.009,.008),Fuel.r)*(billow*.55+.64);
+    ash+=power*float3(.21,.049,.005)*saturate(1.45-z);
+    float extinction=fire*8.+smoke*1.54;
+    float alpha=1.-exp(-ds*extinction*wall);
+    light+=trans*alpha*(col*fire*8.+ash*smoke*1.54)/max(extinction,.0001);
+    trans*=1.-alpha;
+    if(trans<.015)break;
+}
+return float4(3183.*light/max(.001,1.-trans),1.-trans);

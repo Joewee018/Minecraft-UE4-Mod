@@ -7,7 +7,7 @@ Set-Content -LiteralPath $Out -Value ("probe " + (Get-Date).ToString('o'))
 W ("OS: " + [Environment]::OSVersion.VersionString)
 W ("CPU: " + (Get-CimInstance Win32_Processor | Select -First 1).Name + " cores=" + [Environment]::ProcessorCount)
 W ("RAM GB: " + [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory/1GB,1))
-foreach($u in 'C:\Program Files\Epic Games\UE_4.27','C:\Epic Games\UE_4.27'){
+foreach($u in "$env:USERPROFILE\Epic Games\UE_5.9",'C:\Epic Games\UE_4.27'){
   $bv=Join-Path $u 'Engine\Build\Build.version'
   if(Test-Path $bv){ W "UE: $u"; W (Get-Content $bv -Raw) }
 }

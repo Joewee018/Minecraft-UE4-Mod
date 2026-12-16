@@ -1,4 +1,9 @@
 #include "CrbMenus.h"
+#include "CrbSurvival.h"
+#include "CrbParkour.h"
+#include "CrbDeathOptions.h"
+#include "GameFramework/GameUserSettings.h"
+#include "Misc/ConfigCacheIni.h"
 #include "CrbHost.h"
 #include "CrbMcUi.h"
 #include "Dom/JsonObject.h"
@@ -22,7 +27,7 @@ namespace
 	TWeakObjectPtr<ACrbHost> MenuOwner;
 	TMap<FString, TSharedPtr<SButton>> Rows;
 	TSharedPtr<SScrollBox> Scroll;
-	enum class EKind { None, Mods, Debug, Herobrine, Pause, Death, Maps, Sm64, EC } MenuKind = EKind::None;
+	enum class EKind { None, Mods, Debug, Herobrine, Packs, Pause, Death, Maps, Sm64, EC } MenuKind = EKind::None;
 
 	float RowWidth = 310.f; // GUI pixels (vanilla wide buttons are 200; long mod labels need more)
 
@@ -64,7 +69,7 @@ namespace
 			// the delegate -> "SharedThis.Get() == this" assertion, the debug-menu crash).
 			.OnClicked_Lambda([OnClick]()
 			{
-				FTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([OnClick](float) { OnClick(); return false; }));
+				FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([OnClick](float) { OnClick(); return false; }));
 				return FReply::Handled();
 			})
 			.ClickMethod(EButtonClickMethod::MouseDown) // vanilla buttons fire on press
@@ -118,7 +123,7 @@ namespace
 		MenuRoot = SNew(SOverlay)
 			+ SOverlay::Slot().HAlign(HAlign_Fill).VAlign(VAlign_Fill)
 			[ SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("WhiteBrush")).BorderBackgroundColor_Lambda([Backdrop]() { FLinearColor C = Backdrop; C.A *= PopAlpha(); return FSlateColor(C); }) ]
-			+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(VAlign_Center)
+			+ SOverlay::Slot().HAlign(HAlign_Center).VAlign(MenuKind==EKind::Death && CrbDeathOptions::Enabled()?VAlign_Bottom:VAlign_Center).Padding(0,0,0,MenuKind==EKind::Death && CrbDeathOptions::Enabled()?24.f:0.f)
 			[
 				SNew(SBorder).BorderImage(FCoreStyle::Get().GetBrush("NoBorder")).Padding(0)
 				.ColorAndOpacity_Lambda([]() { return FLinearColor(1, 1, 1, PopAlpha()); })
@@ -158,6 +163,14 @@ namespace CrbMenus
 		auto Pick = [W](ECrbWeapon Wp) { return [W, Wp]() { if (W.IsValid()) { W->SelectWeapon(Wp); W->CloseMenus(); } }; };
 		Body->AddSlot().AutoHeight()[ Label(TEXT("Added mods (click to equip)"), FLinearColor(0.7f, 0.9f, 1.f)) ];
 		Body->AddSlot().AutoHeight()[ Row(TEXT("mod:hand"), FText::FromString(TEXT("Minecraft hand (vanilla held item)")), Weapon(ECrbWeapon::Hand), Pick(ECrbWeapon::Hand)) ];
+        Body->AddSlot().AutoHeight()[ Row(TEXT("mod:parkour"),FText::FromString(CrbParkour::Enabled()
+            ? TEXT("Parkour  -  ON   /   sprint alongside walls, Space to kick off")
+            : TEXT("Parkour  -  OFF   /   wall run and wall jump")),
+            []{return CrbParkour::Enabled();},[W]{if(W.IsValid()){CrbParkour::Toggle();OpenModMenu(W.Get());}}) ];
+        Body->AddSlot().AutoHeight()[ Row(TEXT("mod:death"), FText::FromString(CrbDeathOptions::Enabled()
+            ? TEXT("Death and respawn animations  -  ON") : TEXT("Death and respawn animations  -  OFF")),
+            []{ return CrbDeathOptions::Enabled(); },
+            [W]{ if (W.IsValid()) { CrbDeathOptions::Toggle(); OpenModMenu(W.Get()); } }) ];
 		Body->AddSlot().AutoHeight()[ Row(TEXT("mod:gravity_gun"), FText::FromString(TEXT("Gravity Gun  -  grab, carry, scroll distance, place")), Weapon(ECrbWeapon::GravityGun), Pick(ECrbWeapon::GravityGun)) ];
 		{
 			const FString AvatarLabel = FString(TEXT("God of War Unity mod  -  play as Kratos: LMB axe melee, RMB throw, R / middle mouse recall"))
@@ -287,6 +300,68 @@ namespace CrbMenus
 
 	void Refresh(ACrbHost* Host) { if (MenuKind == EKind::Debug && MenuRoot.IsValid()) OpenDebugMenu(Host); }
 
+    static void OpenPacks(ACrbHost* Host)
+    {
+        RemoveWidget(); Rows.Reset(); MenuKind=EKind::Packs;
+        TSharedRef<SVerticalBox> Body=SNew(SVerticalBox);
+        TWeakObjectPtr<ACrbHost> W=Host;
+        auto& P=CrbSurvival::Local(Host);
+        const FString State=P.Switching?TEXT("Applying..."):!P.Installed?TEXT("Unavailable"):P.Optimum?TEXT("ON"):TEXT("OFF");
+        Body->AddSlot().AutoHeight()[Row(TEXT("packs:optimum"),FText::FromString(FString(TEXT("Optimum Realism 64x    "))+State),
+            [W]{return W.IsValid() && CrbSurvival::Local(W.Get()).Optimum;},[W]{
+                if(!W.IsValid())return;
+                auto& Options=CrbSurvival::Local(W.Get());
+                if(!Options.Installed || Options.Switching)return;
+                Options.Switching=true;
+                Options.Requested=FPlatformTime::Seconds();
+                auto Args=MakeShared<FJsonObject>();
+                Args->SetBoolField(TEXT("enabled"),!Options.Optimum);
+                W->SendCommand(TEXT("pack.optimum"),Args);
+                OpenPacks(W.Get());
+            })];
+        Body->AddSlot().AutoHeight().Padding(0,6)[Label(TEXT("Custom water stays active."),FLinearColor(.75f,.7f,.61f))];
+        Body->AddSlot().AutoHeight()[Row(TEXT("packs:back"),FText::FromString(TEXT("Back")),[]{return false;},[W]{if(W.IsValid())OpenPauseMenu(W.Get());})];
+        Show(Host,FText::FromString(TEXT("Texture Packs")),Body);
+    }
+    void RefreshPacks(ACrbHost* Host){if(MenuKind==EKind::Packs && MenuRoot.IsValid())OpenPacks(Host);}
+
+    static void OpenGraphics(ACrbHost* Host)
+    {
+        RemoveWidget();Rows.Reset();MenuKind=EKind::Pause;
+        TSharedRef<SVerticalBox> Body=SNew(SVerticalBox);
+        TWeakObjectPtr<ACrbHost> W=Host;
+        auto Option=[&](const TCHAR* Key,const TCHAR* Label){
+            FString Name(Key);
+            bool Enabled=true;
+            GConfig->GetBool(TEXT("CrossoverGraphics"),Key,Enabled,GGameUserSettingsIni);
+            Body->AddSlot().AutoHeight().Padding(0,5,0,0)[Row(Name,FText::FromString(FString(Label)+(Enabled?TEXT("   ON"):TEXT("   OFF"))),
+                [Enabled]{return Enabled;},[W,Name,Enabled]{
+                    if(!W.IsValid())return;
+                    GConfig->SetBool(TEXT("CrossoverGraphics"),*Name,!Enabled,GGameUserSettingsIni);
+                    GConfig->Flush(false,GGameUserSettingsIni);
+                    OpenGraphics(W.Get());
+                })];
+        };
+        Option(TEXT("EnhancedLighting"),TEXT("Enhanced lighting"));
+        Option(TEXT("DynamicShadows"),TEXT("Dynamic shadows"));
+        Option(TEXT("ScreenReflections"),TEXT("Screen-space reflections"));
+        auto* Settings=GEngine->GetGameUserSettings();
+        bool HDR=Settings && Settings->GetCurrentHDRDisplayNits()>0;
+        if(Settings && Settings->SupportsHDRDisplayOutput()){
+            Body->AddSlot().AutoHeight().Padding(0,5,0,0)[Row(TEXT("displayHDR"),FText::FromString(HDR?TEXT("HDR display   ON"):TEXT("HDR display   OFF")),[HDR]{return HDR;},[W,HDR]{
+                if(W.IsValid()){
+                    if(auto* Current=GEngine->GetGameUserSettings())Current->EnableHDRDisplayOutput(!HDR);
+                    OpenGraphics(W.Get());
+                }
+            })];
+        }else{
+            Body->AddSlot().AutoHeight().Padding(0,8)[SNew(STextBlock).Justification(ETextJustify::Center).Text(FText::FromString(TEXT("HDR display unavailable on this setup")))];
+        }
+        Body->AddSlot().AutoHeight().Padding(0,6)[SNew(STextBlock).Justification(ETextJustify::Center).Text(FText::FromString(TEXT("Hardware ray tracing unavailable in DX11")))];
+        Body->AddSlot().AutoHeight().Padding(0,6)[Row(TEXT("graphics:back"),FText::FromString(TEXT("Back")),[]{return false;},[W]{if(W.IsValid())OpenPauseMenu(W.Get());})];
+        Show(Host,FText::FromString(TEXT("Graphics")),Body);
+    }
+
 	void OpenPauseMenu(ACrbHost* Host)
 	{
 		RemoveWidget(); Rows.Reset();
@@ -297,7 +372,10 @@ namespace CrbMenus
 		Body->AddSlot().AutoHeight().Padding(0, 6, 0, 0)[ Row(TEXT("pause:modes"), FText::FromString(Host->IsZombiesActive() ? TEXT("Game Modes...  (Zombies running)") : TEXT("Game Modes...")), [W]() { return W.IsValid() && W->IsZombiesActive(); }, [W]() { if (W.IsValid()) W->OpenGameModesMenu(); }) ];
 		Body->AddSlot().AutoHeight().Padding(0, 6, 0, 0)[ Row(TEXT("pause:maps"), FText::FromString(TEXT("Maps...")), []() { return false; }, [W]() { if (W.IsValid()) W->OpenMapsMenu(); }) ];
 		Body->AddSlot().AutoHeight().Padding(0, 6, 0, 0)[ Row(TEXT("pause:mods"), FText::FromString(TEXT("Mods...")), []() { return false; }, [W]() { if (W.IsValid()) { W->CloseMenus(); W->ToggleModMenu(); } }) ];
-		Body->AddSlot().AutoHeight().Padding(0, 6, 0, 0)[ Row(TEXT("pause:quit"), FText::FromString(TEXT("Quit Game  (saves the world, closes Minecraft)")), []() { return false; }, [W]() { if (W.IsValid()) W->QuitGame(); }) ];
+        Body->AddSlot().AutoHeight().Padding(0,6,0,0)[Row(TEXT("pause:packs"),FText::FromString(TEXT("Texture Packs...")),[]{return false;},[W]{if(W.IsValid())OpenPacks(W.Get());})];
+        Body->AddSlot().AutoHeight().Padding(0,6,0,0)[Row(TEXT("pause:graphics"),FText::FromString(TEXT("Graphics...")),[]{return false;},[W]{if(W.IsValid())OpenGraphics(W.Get());})];
+        Body->AddSlot().AutoHeight().Padding(0,6,0,0)[ Row(TEXT("pause:title"),FText::FromString(TEXT("Main Menu")),[](){return false;},[W](){if(W.IsValid())W->ReturnToTitle();}) ];
+		Body->AddSlot().AutoHeight().Padding(0, 6, 0, 0)[ Row(TEXT("pause:quit"), FText::FromString(TEXT("Save and Quit Game")), []() { return false; }, [W]() { if (W.IsValid()) W->QuitGame(); }) ];
 		Show(Host, FText::FromString(TEXT("Game Menu")), Body);
 	}
 
@@ -356,7 +434,7 @@ namespace CrbMenus
 		Body->AddSlot().AutoHeight().Padding(0, 0, 0, 10)[ Label(FString::Printf(TEXT("Score: %d"), S.Score), FLinearColor(1, 1, 0.33f)) ];
 		Body->AddSlot().AutoHeight()[ Row(TEXT("death:respawn"), FText::FromString(TEXT("Respawn")), []() { return false; }, [W]() { if (W.IsValid()) W->Respawn(); }) ];
 		Body->AddSlot().AutoHeight().Padding(0, 6, 0, 0)[ Row(TEXT("death:quit"), FText::FromString(TEXT("Quit Game")), []() { return false; }, [W]() { if (W.IsValid()) W->QuitGame(); }) ];
-		Show(Host, FText::FromString(TEXT("You Died!")), Body, FLinearColor(0.31f, 0.0f, 0.0f, 0.55f));
+		Show(Host, FText::FromString(TEXT("You Died!")), Body, FLinearColor(0.12f, 0.001f, 0.028f, 0.51f));
 	}
 
 	void OpenHerobrineMenu(ACrbHost* Host)

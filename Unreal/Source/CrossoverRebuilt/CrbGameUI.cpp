@@ -37,7 +37,7 @@ void ACrbHost::QuitGame()
 	if (Connection && Connection->GetState() == ECrbLinkState::Connected) SendCommand(TEXT("game.quit"));
 	TWeakObjectPtr<ACrbHost> W = this;
 	const double Started = FPlatformTime::Seconds();
-	FTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([W, Started](float)
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([W, Started](float)
 	{
 		if (!W.IsValid()) return false;
 		const bool bJavaGone = !W->Link() || W->Link()->GetState() != ECrbLinkState::Connected;

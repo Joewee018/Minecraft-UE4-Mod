@@ -1,8 +1,8 @@
 // Minecraft x Elden Combat (mod:eldencombat, internal id MinecraftEldenCombat) - a mod of the existing Mods menu.
 // Java's crb.ec.EldenCombat owns every combat rule (light / heavy / charged attacks with windup, active and recovery
 // frames, combos, stamina, poise, guard, parry, dodge roll i-frames, guard break, stagger, riposte, lock-on targets),
-// all on real Minecraft damage, items and mobs. Unreal sends the buttons and presents: the user's custom 3D Steve with
-// the combat clips and a voxel copy of the held item (FCrbECSteve), the combat orbit camera with lock-on, the HUD
+// all on real Minecraft damage, items and mobs. Unreal sends the buttons and presents: the live player with
+// native equipment and combat poses, the combat orbit camera with lock-on, the HUD
 // (CrbHUD::DrawEldenCombat) and the mod's own debug tools (OpenECMenu; also reachable from the F4 debug menu).
 //
 // Lifecycle: ON  -> ECStartup: one character mod at a time, create the Steve / weapon / shield components, Java "ec.on",
@@ -38,7 +38,7 @@ void ACrbHost::SelectEldenStyle(int32 Style)
 // system is not touched. Removed when the mod turns off or switches to the Minecraft style.
 void ACrbHost::ApplyECLook(bool bOn)
 {
-	if (bOn == bECLookApplied || !Pawn || !Pawn->Camera) return;
+	if (!Pawn || !Pawn->Camera) return;
 	FPostProcessSettings& P = Pawn->Camera->PostProcessSettings;
 	P.bOverride_ColorSaturation = bOn; P.ColorSaturation = FVector4(0.84f, 0.84f, 0.84f, 1.f);
 	P.bOverride_ColorContrast = bOn; P.ColorContrast = FVector4(1.08f, 1.08f, 1.08f, 1.f);
@@ -57,17 +57,15 @@ void ACrbHost::ECStartup()
 	if (bCraft64Enabled) ToggleCraft64();
 	if (bPhysicsPortalEnabled) TogglePhysicsPortal();
 	if (Weapon != ECrbWeapon::Hand) SelectWeapon(ECrbWeapon::Hand);
-	ECSteve.Acquire(this, Root, MatVertexColor, ECStyle == 1);
+	ViewMode = 1; // Live bridge rig starts in chase view.
 	{ TSharedPtr<FJsonObject> A = MakeShared<FJsonObject>(); A->SetStringField(TEXT("style"), ECStyle == 1 ? TEXT("ring") : TEXT("minecraft")); SendCommand(TEXT("ec.on"), A); }
 	ApplyECLook(ECStyle == 1);
 	ECLastOn = FPlatformTime::Seconds();
 	bECStarted = true;
 	bECHeavyHeld = bECBlockHeld = false; ECFlick = 0; ECVisualYaw = State.Yaw;
 	ECBanner.Reset(); ECHurtFlash = 0; ECSeenEvent = ECSeenDamage = ECSeenHurt = ECSeenBlock = ECSeenDeath = -1;
-	LookPitch = FMath::Clamp(LookPitch, -60.f, 50.f);
-	StatusLine = ECSteve.IsAcquired()
-		? FString(ECStyle == 1 ? TEXT("Elden Ring Combat (Steve) on:") : TEXT("Minecraft \u00d7 Elden Combat on:")) + TEXT(" LMB light, R heavy (hold to charge), RMB guard, F parry, C / Alt dodge, Q / middle mouse lock-on")
-		: TEXT("Minecraft \u00d7 Elden Combat on (3D Steve not cooked: ") + ECSteve.LoadError + TEXT(")");
+	LookPitch = FMath::Clamp(LookPitch, -60.f, -14.f);
+	StatusLine = TEXT("Combat   F5 view   LMB light   R charge   RMB guard   F parry   C dodge   Q lock");
 }
 
 void ACrbHost::ECShutdown()
@@ -112,7 +110,8 @@ bool ACrbHost::ECPrimary(bool bDown)
 bool ACrbHost::ECSecondary(bool bDown)
 {
 	if (!IsEldenCombatActive() || IsMenuOpen() || bInventoryOpen) return false;
-	bECBlockHeld = bDown; bUseHeld = false;
+	if(bDown && !bUseHeld)++UsePresses;
+    bECBlockHeld = bDown; bUseHeld = bDown;
 	SendInput(true);
 	return true;
 }
@@ -129,19 +128,6 @@ bool ACrbHost::ECScroll(float Delta)
 	if (!IsEldenCombatActive() || !State.EC.Lock.bValid || FMath::IsNearlyZero(Delta)) return false;
 	++ECSwitch; SendInput(true);
 	return true;
-}
-
-namespace
-{
-	// attack clips are phase-mapped onto the server's frames: [0,.35] windup, [.35,.55] active, [.55,1] recovery
-	float ECAttackPhase(float T, int32 W, int32 A, int32 Len)
-	{
-		if (Len <= 0) return 0.f;
-		W = FMath::Max(1, W); A = FMath::Max(1, A);
-		if (T < W) return 0.35f * T / W;
-		if (T < W + A) return 0.35f + 0.2f * (T - W) / A;
-		return FMath::Min(1.f, 0.55f + 0.45f * (T - W - A) / FMath::Max(1, Len - W - A));
-	}
 }
 
 void ACrbHost::TickEldenCombat(float Dt)
@@ -168,30 +154,41 @@ void ACrbHost::TickEldenCombat(float Dt)
 	if (PC && !IsMenuOpen() && !bInventoryOpen && !bECKeysFromTest)
 	{
 		bool bSend = false;
-		if (PC->WasInputKeyJustPressed(EKeys::R)) { ++ECHeavy; bSend = true; }
-		const bool bHeavy = PC->IsInputKeyDown(EKeys::R);
+		if (PC->WasInputKeyJustPressed(EKeys::Gamepad_LeftTrigger)) { ++ECLight; bSend=true; }
+        if (PC->WasInputKeyJustPressed(EKeys::R) || PC->WasInputKeyJustPressed(EKeys::Gamepad_RightTrigger)) { ++ECHeavy; bSend = true; }
+		const bool bHeavy = PC->IsInputKeyDown(EKeys::R) || PC->IsInputKeyDown(EKeys::Gamepad_RightTrigger);
 		if (bHeavy != bECHeavyHeld) { bECHeavyHeld = bHeavy; bSend = true; }
-		if (PC->WasInputKeyJustPressed(EKeys::F)) { ++ECParry; bSend = true; }
-		if (PC->WasInputKeyJustPressed(EKeys::C) || PC->WasInputKeyJustPressed(EKeys::LeftAlt)) { ++ECDodge; bSend = true; }
+		if (PC->WasInputKeyJustPressed(EKeys::F) || PC->WasInputKeyJustPressed(EKeys::Gamepad_LeftShoulder)) { ++ECParry; bSend = true; }
+		if (PC->WasInputKeyJustPressed(EKeys::C) || PC->WasInputKeyJustPressed(EKeys::LeftAlt) || PC->WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Right)) { ++ECDodge; bSend = true; }
 		if (PC->WasInputKeyJustPressed(EKeys::Q) || PC->WasInputKeyJustPressed(EKeys::MiddleMouseButton)) { ++ECLock; bSend = true; }
 		if (bSend) SendInput(true);
 	}
-	if (ViewMode != 0) ViewMode = 0;
 
-	// ---- events -> HUD (banners, damage numbers, flashes)
+
+	// The bridge owns the response clock. Restore the active style on every exit path.
+    if(Pawn && Pawn->Camera){
+        auto& BeatGrade=Pawn->Camera->PostProcessSettings;
+        const bool Window=E.Act==TEXT("FOLLOW") && !IsMenuOpen() && !bInventoryOpen;
+        BeatGrade.bOverride_ColorSaturation=Window || bECLookApplied;
+        const float Sat=Window?.39f:(bECLookApplied?.84f:1.f);
+        BeatGrade.ColorSaturation=FVector4(Sat,Sat,Sat,1);
+    }
+    // ---- events -> HUD (banners, damage numbers, flashes)
 	if (ECSeenEvent < 0) ECSeenEvent = E.EventSeq;
 	if (E.EventSeq != ECSeenEvent)
 	{
 		ECSeenEvent = E.EventSeq;
 		const FString& Ev = E.Event;
 		FLinearColor C = FLinearColor::White; bool bShow = true;
-		if (Ev == TEXT("YOU DIED")) C = FLinearColor(0.62f, 0.04f, 0.03f);
+		if (Ev == TEXT("YOU DIED")) { ECBanner.Reset(); bShow=false; }
 		else if (Ev == TEXT("ENEMY FELLED")) C = FLinearColor(0.93f, 0.78f, 0.38f);
 		else if (Ev == TEXT("CRITICAL")) C = FLinearColor(1.f, 0.85f, 0.55f);
 		else if (Ev == TEXT("PARRY")) C = FLinearColor(0.6f, 0.85f, 1.f);
 		else if (Ev == TEXT("GUARD BROKEN")) C = FLinearColor(1.f, 0.4f, 0.2f);
 		else if (Ev == TEXT("STAGGER")) C = FLinearColor(1.f, 0.9f, 0.4f);
-		else bShow = false;
+		else if (Ev == TEXT("PERFECT") || Ev == TEXT("GUARD COUNTER")) C = FLinearColor(1.f,.76f,.32f);
+        else if(Ev==TEXT("MISS") || Ev==TEXT("COUNTERED")) C=FLinearColor(.81f,.18f,.09f);
+        else bShow = false;
 		if (bShow) { ECBanner = Ev; ECBannerColor = C; ECBannerTime = Now; }
 	}
 	if (ECSeenDamage < 0) ECSeenDamage = E.DamageSeq;
@@ -209,56 +206,15 @@ void ACrbHost::TickEldenCombat(float Dt)
 	ECStaminaLag = StaminaFrac > ECStaminaLag ? StaminaFrac : FMath::FInterpConstantTo(ECStaminaLag, StaminaFrac, Dt, 0.6f);
 	ECHpLag = HpFrac > ECHpLag ? HpFrac : FMath::FInterpConstantTo(ECHpLag, HpFrac, Dt, 0.35f);
 
-	// ---- animation: the clip and its phase come from the server's combat frames
-	const FString ActKey = E.Act + FString::Printf(TEXT("|%lld|%d"), E.SwingSeq, E.Dodges);
-	if (ActKey != ECActKey) { ECActKey = ActKey; ECActT = E.T; ECSeenTick = E.Tick; }
-	else if (E.Tick != ECSeenTick) { ECSeenTick = E.Tick; ECActT = FMath::Max(ECActT, (float)E.T); }
-	else ECActT = FMath::Min(ECActT + Dt * 20.f, (float)FMath::Max(E.Len, E.T + 1));
-	const float Lin = E.Len > 0 ? FMath::Clamp(ECActT / E.Len, 0.f, 1.f) : 0.f;
-	FCrbECAnimInputs A;
-	A.Token = E.SwingSeq * 64 + E.Dodges;
-	const float HSpeed = FVector2D(State.VX, State.VZ).Size() * 20.f;      // m/s
-	const FString& Act = E.Act;
-	auto Pick = [&](ECrbECClip C, float Phase, bool bLoop, float Fade) { A.Clip = (int32)C; A.Phase = Phase; A.bLoop = bLoop; A.Fade = Fade; };
-	if (Act == TEXT("LIGHT")) Pick(E.Weapon == TEXT("spear") ? ECrbECClip::Thrust : (ECrbECClip)((int32)ECrbECClip::Light1 + FMath::Clamp(E.Combo, 0, 2)), ECAttackPhase(ECActT, E.W, E.A, E.Len), false, 0.06f);
-	else if (Act == TEXT("HEAVY")) Pick(ECrbECClip::Heavy, ECAttackPhase(ECActT, E.W, E.A, E.Len), false, 0.08f);
-	else if (Act == TEXT("CHARGE")) Pick(ECrbECClip::Charge, -1.f, true, 0.12f);
-	else if (Act == TEXT("DODGE")) Pick(ECrbECClip::Dodge, Lin, false, 0.05f);
-	else if (Act == TEXT("BACKSTEP")) Pick(ECrbECClip::Backstep, Lin, false, 0.05f);
-	else if (Act == TEXT("BLOCK")) { if (Now - ECBlockHitTime < 0.33) Pick(ECrbECClip::BlockHit, (float)((Now - ECBlockHitTime) / 0.33), false, 0.04f); else Pick(ECrbECClip::Block, -1.f, true, 0.1f); }
-	else if (Act == TEXT("PARRY")) Pick(ECrbECClip::Parry, Lin, false, 0.04f);
-	else if (Act == TEXT("GUARD_BREAK")) Pick(ECrbECClip::GuardBreak, Lin, false, 0.05f);
-	else if (Act == TEXT("STAGGER")) Pick(ECrbECClip::Stagger, Lin, false, 0.04f);
-	else if (Act == TEXT("RIPOSTE")) Pick(ECrbECClip::Riposte, Lin, false, 0.06f);
-	else if (Act == TEXT("DEAD") || State.bDead) Pick(ECrbECClip::Death, FMath::Clamp((float)(Now - ECDeathTime) / 1.4f, 0.f, 1.f), false, 0.1f);
-	else if (!State.bOnGround && State.VY > 0.05) Pick(ECrbECClip::Jump, -1.f, false, 0.08f);
-	else if (!State.bOnGround && State.VY < -0.25) Pick(ECrbECClip::Fall, -1.f, true, 0.2f);
-	else if (HSpeed > 4.8f) { Pick(ECrbECClip::Run, -1.f, true, 0.15f); A.Rate = FMath::Clamp(HSpeed / 5.6f, 0.6f, 1.8f); }
-	else if (HSpeed > 0.5f) { Pick(ECrbECClip::Walk, -1.f, true, 0.15f); A.Rate = FMath::Clamp(HSpeed / 3.2f, 0.4f, 1.8f); }
-	else Pick(ECrbECClip::Idle, -1.f, true, 0.2f);
-	ECAnimClip = A.Clip; ECAnimClipName = CrbECClipName((ECrbECClip)A.Clip);
-
-	// ---- facing: attacks, guard and lock-on face the camera / target; free movement faces the way Steve runs
-	const bool bCommitted = Act != TEXT("IDLE") && Act != TEXT("DODGE") && Act != TEXT("DEAD");
-	if (E.Lock.bValid || bCommitted) ECVisualYaw = State.Yaw;
-	else if (HSpeed > 0.6f) ECVisualYaw = FMath::RadiansToDegrees(FMath::Atan2(-State.VX, State.VZ));
-	if (Act == TEXT("DODGE") && HSpeed > 1.f) ECVisualYaw = FMath::RadiansToDegrees(FMath::Atan2(-State.VX, State.VZ));
-
+	const FString Sequence=E.Act+FString::Printf(TEXT("%lld"),E.SwingSeq);
+    if(Sequence!=ECActKey || E.Tick!=ECSeenTick){
+        ECActKey=Sequence; ECSeenTick=E.Tick; ECActT=float(E.T);
+    }else ECActT=FMath::Min(ECActT+Dt*20.f,float(E.T+1));
+    ECAnimClipName = E.Act == TEXT("LIGHT") ? FString::Printf(TEXT("Light%d"),E.Combo+1) :
+        E.Act == TEXT("HEAVY") ? TEXT("Heavy") : E.Act == TEXT("RIPOSTE") ? TEXT("Riposte") : E.Act;
+    // The bridge poses the native skin, equipment and hands together.
 	double X, Y, Z; PresentedFeet(X, Y, Z);
 	const FVector Feet = Coords.ToUE(X, Y, Z);
-	{
-		const FLinearColor L = LightAt(State.EyeBlock, State.EyeSky);
-		const float Level = FMath::Clamp(FMath::Max3(L.R, L.G, L.B), 0.05f, 1.f);
-		ECSteve.SetBrightness(BaseSunLux / PI * VanillaWeight * Level, SunWeight, BaseSunLux / PI * VanillaWeight * Level * 0.45f);
-	}
-	FCrbECSteve::FFrame F;
-	F.bShow = State.bValid && E.bOn && ECSteve.IsAcquired();
-	F.Feet = Feet; F.Yaw = ECVisualYaw; F.Anim = A;
-	F.ItemKey = E.ItemKey; F.ItemPixels = &E.ItemPx; F.bWeapon = !E.Item.IsEmpty() && E.Item == E.ItemKey; F.bShield = E.bShield;
-	F.WeaponPixel = ECWeaponPixel;
-	F.WeaponClass = E.Weapon;
-	F.bTrail = (Act == TEXT("LIGHT") || Act == TEXT("HEAVY") || Act == TEXT("RIPOSTE")) && ECActT >= E.W - 1 && ECActT <= E.W + E.A + 3;
-	ECSteve.Tick(this, F, Dt);
 	if (State.bValid)
 	{
 		// lock-on camera: turn toward the target (and Steve with it - the input yaw is the camera yaw)
@@ -268,8 +224,8 @@ void ACrbHost::TickEldenCombat(float Dt)
 			const FVector From = Feet + FVector(0, 0, 150.f);
 			const FRotator R = (Target - From).Rotation();
 			LookYaw = FMath::Fmod(LookYaw + FRotator::NormalizeAxis(R.Yaw - LookYaw) * FMath::Clamp(Dt * 9.f, 0.f, 1.f) + 360.f, 360.f);
-			LookPitch = FMath::FInterpTo(LookPitch, FMath::Clamp(R.Pitch - 12.f, -45.f, 25.f), Dt, 6.f);
+			LookPitch = FMath::FInterpTo(LookPitch, FMath::Clamp(R.Pitch - (ViewMode==0 ? 0.f : 19.f), -45.f, 25.f), Dt, 6.f);
 		}
-		UpdateOrbitCamera(Feet, ECCameraDistance, Dt);
+		if(ViewMode!=0) UpdateOrbitCamera(Feet, ECCameraDistance, Dt);
 	}
 }

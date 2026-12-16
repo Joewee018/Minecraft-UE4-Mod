@@ -23,10 +23,19 @@ public final class BridgeMod implements ModInitializer {
     /** Zombies mode: the random weapon box (only ever shown through display entities, never placed). */
     public static net.minecraft.world.level.block.Block MYSTERY_BOX, MYSTERY_BOX_LID;
 
+    public static volatile java.util.UUID blastDeath;
+
     public static ServerOps ops() { return OPS; }
 
     @Override
     public void onInitialize() {
+        Ritual.init();
+        net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents.AFTER_DEATH.register((entity,source)->{
+            if(entity instanceof net.minecraft.server.level.ServerPlayer)
+                blastDeath=source.is(net.minecraft.tags.DamageTypeTags.IS_EXPLOSION)?entity.getUUID():null;
+        });
+        net.fabricmc.fabric.api.entity.event.v1.ServerPlayerEvents.AFTER_RESPAWN.register((before,after,alive)->blastDeath=null);
+        ServerLifecycleEvents.SERVER_STOPPED.register(s -> blastDeath=null);
         crb.c64.C64Items.register();
         ServerTickEvents.END_SERVER_TICK.register(crb.pp.Portals.INSTANCE::tick);
         ServerLifecycleEvents.SERVER_STOPPED.register(s -> { crb.pp.Portals.INSTANCE.clear(); crb.pp.Portals.ENABLED = false; });
@@ -53,6 +62,16 @@ public final class BridgeMod implements ModInitializer {
             EntityType.Builder.<crb.zm.ZmZombie>of(crb.zm.ZmZombie::new, MobCategory.MONSTER).sized(0.6f, 1.95f)
                 .clientTrackingRange(8).noSave().build("crossover_rebuilt:zm_zombie"));
         net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry.register(ZM_ZOMBIE, net.minecraft.world.entity.monster.Zombie.createAttributes());
+        // Vanilla can spawn below the debug block-state grid at y=70. Place only the
+        // local spectator in a newly generated development debug world above it.
+        net.fabricmc.fabric.api.networking.v1.ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
+            var player = handler.player;
+            if (server.isSingleplayer() && ServerOps.isDevWorld(server)
+                && server.getWorldData().getLevelName().startsWith(ServerOps.DEBUG_WORLD_PREFIX + "-")
+                && player.serverLevel().isDebug() && player.isSpectator() && player.getY() < 71) {
+                player.teleportTo(player.serverLevel(), 6.5, 74.0, 6.5, -40f, 22f);
+            }
+        });
         ServerTickEvents.END_SERVER_TICK.register(server -> OPS.tick(server, ServerOps.controlledPlayer));
         ServerTickEvents.START_SERVER_TICK.register(Sm64Server::tick);
         ServerTickEvents.END_SERVER_TICK.register(Sm64Server::tick);

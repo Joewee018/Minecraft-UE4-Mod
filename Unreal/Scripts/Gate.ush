@@ -1,0 +1,323 @@
+
+float kind=Gate.x,age=Gate.y,t=Clock;
+float2 xy=UV*2.-1.;
+float3 green=float3(.24,.41,.22),purple=float3(.52,.024,1.);
+float gearMix=smoothstep(.008,.16,Aperture.z)*(.24+.76*smoothstep(.0,.56,Approach.x));
+float3 gearHue=saturate((Resonance.rgb-purple*(1.-Aperture.z))/max(.006,Aperture.z));
+if(UV.x>15.5){
+    // A soft hand of cold vapour. Distort the silhouette as well as its density.
+    float seed=floor(UV.x*.5);
+    float2 uv=float2(frac(UV.x),UV.y);
+    float2 q=uv*2.-1.;
+    float2 p=q*float2(1.7,2.34)+float2(seed,-t*.93+seed*4.);
+    float2 curl=float2(field.blend2(p),field.blend2(p+8.7))-.5;
+    float puff=field.blend2(p+curl*1.22);
+    float grit=field.blend2(p*3.64+curl*1.67);
+    float density=saturate(.82*puff+.49*grit-.21);
+    float radialV=length(q+curl*.34);
+    float cover=(1.-smoothstep(.14,.99,radialV))*(1.-smoothstep(.76,1.,length(q)));
+    float edgeV=exp(-abs(density-.55)*11.);
+    float3 pigment=kind>2.5?float3(.197,.127,.235):float3(.198,.048,.016);
+    float3 hotV=kind>2.5?float3(.74,.51,.304):float3(1.,.27,.038);
+    return float4(1450.*(pigment*(.31+density)+hotV*(edgeV*.16+.15)*saturate(.4-q.y)),cover*density*.59);
+}
+if(UV.x>11.5){
+    float2 uv=float2(frac(UV.x),UV.y);
+    float2 halfSize=Aperture.xy*.5;
+    float2 local=(uv*2.-1.)*(halfSize+.84);
+    float2 delta=abs(local)-halfSize;
+    float border=max(delta.x,delta.y);
+    float nearGate=Approach.x;
+    float ignite=smoothstep(.03,1.44,age+.25-.28*(local.y+halfSize.y));
+    float3 ink=lerp(float3(.83,.149,.028),gearHue,gearMix*.19);
+    if(UV.x>13.5){
+        float2 grid=local*float2(6.,4.);
+        grid.x+=.36*sin(grid.y*.67-t*1.6)+.18*sin(t*3.+grid.x);
+        grid.y-=t*(1.65+nearGate);
+        float rnd=field.hash(floor(grid));
+        float2 a=frac(grid)-.5;
+        float grit=exp(-a.x*a.x*190.-a.y*a.y*43.)*smoothstep(.76,.99,rnd);
+        float mask=1.-smoothstep(.12,.77,border);
+        return float4(float3(1.,.47,.089)*3910.,grit*mask*ignite);
+    }
+    float n=field.blend2(local*3.+t*.21);
+    float fil=field.blend2(local*float2(9.,6.)+n*2.4-t*.41);
+    float seams=pow(saturate(1.-abs(fil-.49)*13.),3.);
+    float micro=field.blend2(local*29.+fil*3.+t*.08);
+    seams*=smoothstep(.18,.65,n)*(.61+.84*micro);
+    float bend=border+.084*(fil-.5);
+    float heat=exp(-abs(bend)*4.7);
+    float corona=exp(-abs(bend)*28.);
+    float pulse=.6+.4*cos(length(local-Approach.yz*Aperture.xy)*8.-t*4.);
+    float glow=(.06+seams*1.68+nearGate*pulse*.13)*heat+corona*.51;
+    float openCorners=(1.-smoothstep(.0,.25,min(delta.x,delta.y)))*smoothstep(-.12,.01,border);
+    return float4((ink*(.49+glow)+corona*float3(.21,.093,.034))*1360.,saturate(glow)*ignite*openCorners);
+}
+if(UV.x>9.5){
+    float life=smoothstep(.96,1.32,age)*(1.-smoothstep(1.64,2.66,age));
+    float h=UV.y;
+    return float4(float3(.33,.43,.48)*2800.,life*(1.-smoothstep(.04,.97,h))*.51);
+}
+if(UV.x>7.5){
+    float d=abs(UV.x-8.5)*2.;
+    float arc=.5+.5*cos(UV.y*18.84956-t*4.);
+    float life=smoothstep(.68,1.27,age)*(1.-smoothstep(1.76,3.14,age));
+    float filament=exp(-d*d*49.);
+    return float4(1930.*(float3(.16,.29,.34)+filament*float3(.84,.61,.29)),life*(.14+.8*arc*arc)*(filament+.24*exp(-d*d*3.)));
+}
+if(UV.x>5.5){
+    float u=UV.x-6.,h=UV.y;
+    float plume=field.blend2(float2(u*10.+sin(t*.53),h*2.-t*.8));
+    float strands=field.blend2(float2(u*63.+t*.39,h*3.-t*1.32));
+    float flare=exp(-abs(age-1.56)*2.3);
+    float fade=1.-smoothstep(.01,.14+.42*plume+.29*flare,h);
+    float alpha=fade*(.19+.57*strands)*smoothstep(.55,1.45,age);
+    return float4(1630.*lerp(float3(.018,.128,.17),float3(.23,.52,.49),plume*strands+flare*.3),alpha);
+}
+if(UV.x>3.5){
+    float lon=(UV.x-4.)*6.2831853,lat=(UV.y-.5)*3.14159265;
+    float3 n=float3(cos(lon)*cos(lat),sin(lon)*cos(lat),sin(lat));
+    n=normalize(n/deformation);
+    float facing=dot(n,ViewRay);
+    if(facing<=0.)return float4(0.,0.,0.,0.);
+    float seed=field.hash(floor(Center.xy*.01));
+    float cycle=3.21+seed*3.93;
+    float phase=frac((t+seed*8.)/cycle)*cycle;
+    float shut=smoothstep(.0,.074,phase)*(1.-smoothstep(.098,.26,phase));
+    float3 aim=normalize(FocusDirection.xyz+float3(.028*sin(t*1.27+seed*30.),.022*cos(t*1.8),.001));
+    float3 side=normalize(cross(abs(aim.z)>.996?float3(0,1,0):float3(0,0,1),aim));
+    float3 up=cross(aim,side);
+    float2 q=float2(dot(n,side),dot(n,up));
+    float d=length(q);
+    float a=atan2(q.y,q.x+.00001);
+    float frontEye=smoothstep(.01,.26,dot(n,aim));
+    float fibers=field.blend2(float2(cos(a),sin(a))*24.+d*4.);
+    float rays=.5+.5*cos(a*68.+fibers*8.+d*6.);
+    float irisMask=1.-smoothstep(.67,.695,d);
+    float pupil=1.-smoothstep(.265,.302,length(q*float2(1.91,.77))+.033*sin(t*1.79+seed*11.));
+    float3 irisColor=lerp(float3(.006,.09,.086),float3(.32,.55,.285),.22+.43*fibers+.23*rays);
+    irisColor+=float3(.66,.61,.09)*exp(-abs(d-.357)*13.);
+    irisColor*=1.-.86*smoothstep(.52,.68,d);
+    irisColor=lerp(irisColor,float3(.001,.003,.006),pupil);
+    float light=saturate(dot(n,normalize(float3(.36,-.4,.86))));
+    float3 skin=float3(.009,.049,.051)*(.55+light)+green*.11*light*light;
+    float3 orb=lerp(skin,irisColor,irisMask*frontEye);
+    float openingEye=(1.-shut)*smoothstep(.05,.55,age);
+    float seam=abs(q.y)-openingEye*(.91-.55*q.x*q.x);
+    float lid=smoothstep(-.04,.01,seam);
+    orb=lerp(orb,skin*.48,lid);
+    orb+=float3(.14,.41,.28)*exp(-abs(seam)*53.)*frontEye;
+    float3 reflection=reflect(-ViewRay,n);
+    float glint=pow(saturate(dot(reflection,normalize(float3(.4,-.45,.83)))),73.);
+    orb+=float3(.62,.87,1.)*(glint*1.93+.16*pow(saturate(reflection.z),6.))*(1.-.92*lid);
+    orb+=green*(.39*pow(1.-saturate(facing),3.)+.32*exp(-abs(age-.55)*9.));
+    return float4(orb*3183.,1.);
+}
+if(UV.x>1.5){
+    float x=abs(UV.x-2.5)*2.,u=UV.y;
+    float strand=exp(-x*x*9.)+1.3*exp(-x*x*155.);
+    float energy=.58+.42*field.blend2(float2(u*22.-t*9.,x*3.));
+    float fade=kind>4.?pow(saturate(u),1.7):smoothstep(.0,.09,u)*(1.-smoothstep(.9,1.,u));
+    float3 tint=kind<2.5?float3(.97,.264,.027):float3(.72,.47,.203);
+    float grain=exp(-x*x*7.-(u-.85)*(u-.85)*84.);
+    return float4((tint+.28*strand)*(2280.*energy+grain*4190.),fade*saturate(strand+.64*grain));
+}
+float r=length(xy),phi=atan2(xy.y,xy.x+.00001);
+float edge=min(1.-abs(xy.x),1.-abs(xy.y));
+float ridge=saturate(1.-edge*5.);
+// Frame-independent anticipation, high contrast contact and a travelling rim.
+float beat=age-(kind<2.5?1.34:1.56);
+float clampDown=smoothstep(-.16,-.044,beat)*(1.-smoothstep(-.025,0.,beat));
+float hit=smoothstep(-.014,.0,beat)*(1.-smoothstep(.032,.068,beat));
+float aftershock=exp(-abs((1.-edge)-smoothstep(.0,.27,beat))*38.)*(1.-smoothstep(.18,.36,beat))*step(.0,beat);
+float coreFlash=exp(-r*6.)*hit;
+float silhouette=hit*(1.-smoothstep(.0,.18,edge));
+// Real destination block data, copied on the integrated server thread.
+// Atlas is X + 64*Z + 4096*Y. Zero alpha denotes empty space.
+bool endGate=kind>2.5;
+float veilN=field.blend2(xy*3.9+float2(.11*t,-.17*t));
+float3 mist=endGate?float3(.035,.018,.054):float3(.24,.031,.009);
+float3 destination=mist*(.58+.74*veilN);
+if(RealmOrigin.x>.5){
+    float2 look=kind<1.5?-ViewRay.yz:-ViewRay.xz;
+    float normalV=abs(kind<1.5?ViewRay.x:ViewRay.y);
+    float2 lineOfSight=look/max(.31,normalV);
+    float2 screen=endGate?xy.yx:xy;
+    float2 shift=endGate?-ViewRay.yx:lineOfSight;
+    float2 focus=screen*.66+shift*(endGate?.72:.65);
+    float3 start=RealmOrigin;
+    float3 rd;
+    if(endGate){
+        // From the western edge of the arrival platform, looking into the island.
+        start+=float3(0.,screen.y*1.4,-screen.x*1.4);
+        rd=normalize(float3(-1.,focus.y-.96,-focus.x));
+    }else{
+        // Orient local X along the linked portal and Z across its plane.
+        start+=float3(screen.x*.81,screen.y*1.13,0.);
+        rd=normalize(float3(focus.xy,1.));
+    }
+    float3 cell=floor(start);
+    float3 side=sign(rd);
+    float3 inv=1./max(abs(rd),.00001);
+    float3 nextEdge=(.5+side*(.5-frac(start)))*inv;
+    float3 face=float3(0.,1.,0.);
+    float distV=0.;
+    [loop]for(int stepV=0;stepV<102;stepV++){
+        if(any(cell<0.)||any(cell>=64.))break;
+        float indexV=cell.x+64.*cell.z+4096.*cell.y;
+        float2 uvV=(float2(fmod(indexV,512.),floor(indexV/512.))+.5)/512.;
+        float4 sampleV=Texture2DSampleLevel(RealmMap,RealmMapSampler,uvV,0.);
+        if(sampleV.a>.03){
+            float3 hitV=start+rd*distV;
+            float3 grainV=floor(hitV*8.);
+            float grain=field.hash(grainV.xz+grainV.y*31.);
+            float variation=field.hash(cell.xz+cell.y*3.);
+            float faceLight=.34+.66*saturate(face.y)+.14*abs(face.x);
+            float lum=saturate((sampleV.a-.12)/.88);
+            float3 daylight=endGate?float3(.92,.71,.58):float3(1.25,.54,.28);
+            float3 stone=sampleV.rgb*daylight*faceLight*(.63+.28*grain+.21*variation);
+            float lava=lum*step(.52,sampleV.r)*(1.-step(.19,sampleV.g));
+            stone+=sampleV.rgb*lum*1.95;
+            stone+=float3(.72,.37,.012)*lava*(.45+.39*sin(t*1.55+hitV.x+hitV.y*1.7)+.19*grain);
+            float haze=1.-exp(-distV*(endGate?.012:.031));
+            destination=lerp(stone,mist*(.89+.43*veilN),haze*(1.-.67*lum));
+            break;
+        }
+        float3 sel=step(nextEdge.xyz,nextEdge.yzx)*step(nextEdge.xyz,nextEdge.zxy);
+        distV=min(nextEdge.x,min(nextEdge.y,nextEdge.z));
+        cell+=side*sel;
+        face=-side*sel;
+        nextEdge+=inv*sel;
+    }
+}
+// The breath of the aperture. A pinprick opens into a white-hot moving
+// seam, overshoots, then contracts against the stone. The central rays
+// continue to sample the same world throughout the ignition.
+float wake=smoothstep(-1.16,-.105,beat);
+float ease=.5-.5*cos(wake*3.141593);
+float2 centerV=xy-float2(.042*sin(t*.63),.033*cos(t*.9))*(1.-ease);
+float lenV=max(.0001,length(centerV));
+float2 unitV=centerV/lenV;
+float powerV=endGate?2.75:5.6;
+float metric=pow(dot(pow(abs(centerV),powerV),float2(1.,1.)),1./powerV);
+float veilA=field.blend2(unitV*4.6+float2(t*.7,-t*.54)+metric*1.79);
+float veilB=field.blend2(unitV*13.+veilA*2.7+float2(-t*.31,t*1.13));
+float vapour=field.blend2(centerV*23.+veilB*2.7-t*.35);
+float distortion=.126*(veilA-.5)+.067*(veilB-.5)+.021*(vapour-.5);
+float boundary=(endGate?.858:.936)*ease+.088*exp(-abs(beat)*6.);
+float offset=metric-boundary+distortion;
+float3 goldV=endGate?float3(1.18,.81,.48):float3(1.48,.48,.086);
+float3 smokeV=endGate?float3(.24,.106,.305):float3(.494,.05,.019);
+float lightV=.25+1.21*veilB*veilB+.52*max(0.,1.-ease);
+float3 crownV=goldV*exp(-abs(offset)*88.)+smokeV*exp(-abs(offset)*12.);
+float2 flowV=unitV*9.+float2(.39*t,-t*.81)+veilA;
+float wispsV=field.blend2(flowV+offset*6.);
+float tonguesV=offset+.17*(wispsV-.43);
+crownV+=goldV*exp(-abs(tonguesV)*66.)*pow(veilA,2.)*.88;
+crownV+=smokeV*exp(-abs(offset)*6.5)*vapour*1.6;
+float sparkV=pow(saturate(dot(unitV,float2(cos(t*1.83),sin(t*1.83)))),21.);
+crownV+=goldV*exp(-abs(offset)*22.)*sparkV;
+float flashV=exp(-abs(beat+.94)*7.);
+crownV+=goldV*(exp(-lenV*12.)*2.5+exp(-abs(centerV.y)*109.-abs(centerV.x)*3.9))*flashV;
+float ripV=exp(-abs(metric-1.45*smoothstep(-.03,.53,beat)+distortion)*20.);
+float releaseV=smoothstep(-.03,.07,beat)*(1.-smoothstep(.31,.57,beat));
+crownV+=goldV*ripV*releaseV*.91;
+float bloomV=smoothstep(-1.18,-.87,beat);
+crownV*=bloomV*lightV;
+float openV=(1.-smoothstep(.0,.056,offset))*bloomV;
+destination=lerp(mist*.56,destination,smoothstep(.45,.94,ease));
+if(kind<2.5){
+    // Six depth slices of rolling smoke. Both orientations share a world-up draft.
+    float2 halfSpan=max(.5,Aperture.xy*.5);
+    float2 p=xy*halfSpan;
+    float2 sight=kind<1.5?ViewRay.yz:ViewRay.xz;
+    float facing=abs(kind<1.5?ViewRay.x:ViewRay.y);
+    float2 slope=sight/max(.42,facing);
+    float2 pull=p-Approach.yz*Aperture.xy;
+    float wave=sin(length(pull)*12.-t*3.7)*exp(-1.3*dot(pull,pull));
+    p+=.12*Approach.x*wave*pull;
+    float2 border=halfSpan-abs(p);
+    float lip=max(0.,min(border.x,border.y));
+    float dist=length(xy*float2(Gate.z,1.)+float2(0,.9));
+    float sw=field.blend2(p*3.3+float2(.08*t,-.26*t));
+    float front=smoothstep(.0,1.44,age)*length(float2(Gate.z,2.14))-dist+.15*(sw-.5);
+    float sparkLine=exp(-abs(front)*23.)*(1.-smoothstep(1.29,1.57,age));
+    float2 drift=float2(.14*sin(.79*t+p.y*2.),-.41*t);
+    float2 eddy=float2(field.blend2(1.72*p+drift),field.blend2(p*2.13+drift.yx+13.))-.5;
+    float3 hot=float3(1.,.25,.036);
+    float3 honey=float3(1.,.65,.23);
+    float3 ash=float3(.077,.013,.103);
+    float3 flame=float3(0.,0.,0.);
+    float transmittance=1.;
+    [unroll]for(int layer=0;layer<6;layer++){
+        float depth=(layer+.3)/6.;
+        float2 q=p-slope*depth*.58+depth*float2(.15,-.7);
+        float2 a=q*float2(2.,1.35)+drift+depth*1.74+eddy*.81;
+        float fold=field.blend2(a);
+        float curl=field.blend2(a*2.23+fold*2.7+.24*t);
+        float cloud=fold*.52+curl*.31+.17*field.blend2(a*5.41+curl*3.7);
+        float density=smoothstep(.23,.82,cloud);
+        float seam=exp(-abs(cloud-.61)*48.);
+        float rim=exp(-lip*(3.4+4.*curl));
+        float deep=exp(-length(q*float2(1.9,1.15))*2.2);
+        float fire=smoothstep(.38,.82,cloud+rim*.28-.09*xy.y);
+        float3 soot=lerp(ash,float3(.32,.034,.068),fire);
+        float3 lit=soot*(.23+.89*curl)+hot*(.21+rim)*fire*fire;
+        lit+=honey*seam*fire*(.16+rim*.96);
+        lit+=float3(.19,.066,.36)*depth*depth*curl;
+        float extinction=(.07+.58*density)*(1.-.79*deep);
+        flame+=transmittance*extinction*lit;
+        transmittance*=1.-extinction;
+    }
+    float2 lace=p*float2(7.,4.)+eddy*2.+drift*.67;
+    float detail=field.blend2(lace+field.blend2(lace*2.3)*.89);
+    float fissure=exp(-abs(lip-.024-.074*detail)*49.);
+    float heat=exp(-lip*7.)*(.21+.94*sw);
+    float3 realm=destination;
+    // A turbulent flame sheet rises from the sill. A second, thinner front
+    // climbs the jambs, leaving a clear sightline through its centre.
+    float2 plumeUV=float2(p.x, p.y+halfSpan.y);
+    float draft=field.blend2(plumeUV*float2(3.7,1.34)-float2(.19,1.35)*t);
+    plumeUV.x+=.24*(draft-.5)+.046*sin(5.*p.y-t*2.1);
+    float plume=field.blend2(plumeUV*float2(6.4,2.35)-float2(0.,2.14*t));
+    float flicker=field.blend2(plumeUV*float2(15.1,5.72)+plume*1.7-float2(.1,t*3.29));
+    float fuel=.59*plume+.24*draft+.17*flicker;
+    float blaze=fuel-.26-.68*plumeUV.y;
+    blaze=max(blaze,fuel-.444-1.85*border.x);
+    float3 firelight=lerp(float3(.98,.068,.001),float3(2.,.59,.027),smoothstep(-.08,.12,blaze));
+    firelight+=float3(.67,.82,.46)*smoothstep(.11,.31,blaze);
+    float flames=smoothstep(-.07,.048,blaze);
+    float fringe=exp(-abs(blaze)*22.);
+    flame=realm*(.94-.31*heat)+flame*(.14+.78*heat);
+    flame=lerp(flame,firelight,flames*.96);
+    flame+=float3(.92,.23,.016)*fringe*.55;
+    flame+=hot*heat*.51+honey*fissure*(.12+.35*sw);
+    flame+=gearHue*(heat+.51*max(0.,wave))*gearMix*.19;
+    flame+=float3(1.2,.48,.12)*(sparkLine*1.46+coreFlash+aftershock*.59+silhouette*.55);
+    flame*=1.-.6*clampDown;
+    flame+=crownV;
+    return float4(flame*1750.,saturate(smoothstep(-.09,.0,front)+sparkLine+openV+length(crownV)*.61));
+}
+// The light on the lip belongs to the portal. All terrain comes from the server.
+float3 space=destination;
+float3 silver=float3(.84,.73,.56);
+float2 sweep=xy-.06*ViewRay.xy;
+float tide=field.blend2(sweep*3.6-float2(.13*t,.05*t));
+float swirl=length(sweep)+.21*(tide-.5)+.032*sin(phi*7.-t*1.32);
+space+=float3(.51,.295,.11)*exp(-abs(swirl-.86)*24.)*tide;
+space+=float3(.19,.117,.23)*exp(-abs(swirl-.81)*8.)*(.26+.55*tide);
+[unroll]for(int j=0;j<3;j++){
+    float2 dust=(sweep-.085*ViewRay.xy*j+float2(.013*t,-.024*t))*(12.+9.*j);
+    float grain=field.hash(floor(dust));
+    float2 g=frac(dust)-.5;
+    space+=silver*exp(-dot(g,g)*105.)*smoothstep(.89,.99,grain)*(.55+.45*sin(grain*300.+t*1.46));
+}
+float opening=smoothstep(.51,2.32,age);
+float wave=exp(-abs(r-1.52*opening)*21.);
+float pulse=exp(-abs(age-1.22)*4.);
+space+=silver*(wave*.58+pulse*.27);
+space+=float3(.265,.139,.059)*exp(-edge*25.)*(.56+.3*sin(t+phi*4.));
+space*=1.-.69*clampDown-.4*hit;
+space+=float3(.98,.87,.53)*(coreFlash+.6*silhouette+.5*aftershock);
+space+=crownV*.86;
+return float4(space*2380.,saturate(smoothstep(-.07,.09,1.54*opening-r)+wave+pulse+silhouette+aftershock+openV+length(crownV)*.57));

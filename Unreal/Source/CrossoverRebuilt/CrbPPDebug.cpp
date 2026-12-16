@@ -106,7 +106,7 @@ void UCrbPPDebugComponent::TestPortalMomentum()
 	TSharedPtr<FJsonObject> V = MakeShared<FJsonObject>(); V->SetNumberField(TEXT("x"), 12); V->SetNumberField(TEXT("y"), 2); V->SetNumberField(TEXT("z"), 0);
 	TWeakObjectPtr<UCrbPPDebugComponent> W = this;
 #if !UE_BUILD_SHIPPING
-	FTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([W, V](float) { if (W.IsValid()) W->Cmd(TEXT("velocity"), V); return false; }), 0.6f);
+	FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([W, V](float) { if (W.IsValid()) W->Cmd(TEXT("velocity"), V); return false; }), 0.6f);
 #endif
 	LastMessage = TEXT("portal momentum test: A on the x=5 wall, B on the z=46 wall, player thrown at A at 12 m/s");
 }
@@ -182,7 +182,7 @@ FString UCrbPPDebugComponent::TabText(int32 T) const
 // ============================================================================================ Slate panel
 namespace
 {
-	void PPDefer(TFunction<void()> F) { FTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([F](float) { F(); return false; })); }
+	void PPDefer(TFunction<void()> F) { FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([F](float) { F(); return false; })); }
 	TSharedRef<SWidget> PPBtn(const FString& Label, TFunction<void()> F, FLinearColor Tint = FLinearColor(0.25f, 0.27f, 0.32f))
 	{
 		return SNew(SBox).Padding(FMargin(2))[ SNew(SButton).ButtonColorAndOpacity(Tint).OnClicked_Lambda([F]() { PPDefer(F); return FReply::Handled(); })
@@ -235,7 +235,7 @@ void UCrbPPDebugComponent::BuildPanel()
 {
 	if (!GEngine || !GEngine->GameViewport) return;
 	TWeakObjectPtr<UCrbPPDebugComponent> W = this;
-	TSharedRef<SWrapBox> Tabs = SNew(SWrapBox).UseAllottedWidth(true);
+	TSharedRef<SWrapBox> Tabs = SNew(SWrapBox).UseAllottedSize(true);
 	for (int32 I = 0; I < PPNumTabs; ++I)
 		Tabs->AddSlot()[ SNew(SBox).Padding(FMargin(1))[ SNew(SButton).ButtonColorAndOpacity_Lambda([W, I]() { return W.IsValid() && W->Tab == I ? FLinearColor(0.1f, 0.5f, 1.f) : FLinearColor(0.2f, 0.22f, 0.26f); })
 			.OnClicked_Lambda([W, I]() { if (W.IsValid()) W->SetTab(I); return FReply::Handled(); })
@@ -266,7 +266,7 @@ void UCrbPPDebugComponent::RebuildContent()
 	struct FB { FString L; TFunction<void()> F; };
 	auto Wrap = [&](std::initializer_list<FB> Buttons)
 	{
-		TSharedRef<SWrapBox> B = SNew(SWrapBox).UseAllottedWidth(true);
+		TSharedRef<SWrapBox> B = SNew(SWrapBox).UseAllottedSize(true);
 		for (const FB& P : Buttons) B->AddSlot()[ PPBtn(P.L, P.F) ];
 		Row(B);
 	};

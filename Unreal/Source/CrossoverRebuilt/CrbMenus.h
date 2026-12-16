@@ -14,7 +14,8 @@ namespace CrbMenus
 	void OpenECMenu(ACrbHost* Host);   // Minecraft x Elden Combat controls + debug tools (only while the mod is on)
 	void Close(ACrbHost* Host);
 	void Refresh(ACrbHost* Host);
-	void OpenPauseMenu(ACrbHost* Host);
+	void RefreshPacks(ACrbHost* Host);
+    void OpenPauseMenu(ACrbHost* Host);
 	void OpenGameModesMenu(ACrbHost* Host);
 	void OpenMapsMenu(ACrbHost* Host);
 	void RefreshMaps(ACrbHost* Host);

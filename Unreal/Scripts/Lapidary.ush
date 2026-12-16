@@ -1,0 +1,187 @@
+// Tag.x 60..109 follows blocks.txt. Tag.y carries a per-face finish from Blender.
+struct Field {
+ float h(float2 x){
+    float3 q=frac(x.xyx*float3(.1031,.1030,.0973));
+    q+=dot(q,q.yzx+33.33);return frac((q.x+q.y)*q.z);
+ }
+ float n(float2 p){
+    float2 k=floor(p),u=frac(p);u=u*u*(3.-2.*u);
+    return lerp(lerp(h(k),h(k+float2(1,0)),u.x),lerp(h(k+float2(0,1)),h(k+1),u.x),u.y);
+ }
+ float fb(float2 p){
+    float2x2 r=float2x2(1.78,-1.27,1.27,1.78);
+    return .67*n(p)+.33*n(mul(r,p));
+ }
+} f;
+int b=int(round(Tag.x))-60;
+float3 ink=Ground.rgb;
+float rough=Ground.a;
+float3 ab=abs(Nrm);
+float2 st=(ab.z>.65?Point.xy:float2(ab.x>ab.y?Point.y:Point.x,Point.z))*.01;
+if(b>=0 && b<50){
+    float2 w=st+float(b)*3.21;
+    float field=f.fb(w*4.);
+    float speck=f.n(w*31.+field*1.5);
+    float grit=f.n(w*138.);
+    float vein=f.fb(w*float2(8.,13.)+field*2.6);
+    float nearMask=1.-smoothstep(280.,1150.,length(EyePos-Point));
+    float occlusion=.68+.38*field+.32*(speck-.35);
+    rough=clamp(Tag.y*.01+.27*(speck-.5),.07,.98);
+    ink=pow(max(Paint.rgb,.001),2.2);
+    float rim=pow(1.-saturate(dot(Ray,Nrm)),4.);
+    float3 rayR=reflect(-Ray,Nrm);
+    float3 env=lerp(float3(.075,.054,.035),float3(.35,.53,.81),smoothstep(-.22,.32,rayR.z));
+    float mineral=abs(vein-.47);
+    if(b<5||b==45){
+        bool green=ink.g>ink.r*.91;
+        occlusion*=.68+.54*smoothstep(.15,.55,vein);
+        if(!green){
+            ink*=lerp(float3(.56,.44,.38),float3(1.42,1.27,1.),smoothstep(.21,.76,speck));
+            ink+=float3(.25,.18,.115)*smoothstep(.74,.86,grit)*smoothstep(.49,.68,field)*nearMask;
+            if(b==4)rough*=.65;
+        }else ink*=float3(1.04,1.19,.86);
+    }else if((b>=5&&b<=19)||b>=46){
+        float stratum=f.fb(float2(w.x*6.,w.y*41.)+field*3.);
+        float split=1.-smoothstep(.001,.024,mineral);
+        float quartz=smoothstep(.60,.78,speck);
+        if(b==14||b==15){
+            occlusion*=.87+.18*stratum+.29*(grit-.5);
+        }else if(b==18){
+            ink=lerp(ink,float3(.68,.8,1.),.46)+.37*smoothstep(.94,.99,grit);
+        }else if(b==19){
+            ink=lerp(float3(.045,.19,.34),float3(.46,.79,.97),field);
+            ink+=.35*quartz+.53*split*smoothstep(.42,.7,stratum);
+        }else if(b>=46){
+            float3 hot=b==46?float3(.33,.045,.78):b==47?float3(1.7,.12,.006):float3(.004,1.12,1.42);
+            if(b==48)occlusion*=1.-.69*smoothstep(.54,.68,vein);
+            else {
+                float fire=b==49?smoothstep(.67,.82,speck):split*smoothstep(.36,.69,field);
+                float seam=b==47?smoothstep(.55,.79,Paint.r):b==46?smoothstep(.21,.41,Paint.b):smoothstep(.44,.75,Paint.b);
+                ink+=hot*(fire*1.36+seam*.78)*(.82+.18*sin(Clock*1.6+field*7.));
+            }
+        }else{
+            float grain=(b==8||b==9)?1.65:b==7?.27:1.;
+            occlusion*=max(.24,1.+grain*((stratum-.5)*.64+(speck-.5)*.85-split*.44));
+            ink+=float3(.14,.125,.11)*grain*quartz;
+            if(b==9||b==8)ink*=1.-.79*smoothstep(.59,.72,f.n(w*43.));
+            if(b==13)ink+=float3(.18,.16,.11)*split;
+        }
+    }else if(b<=36){
+        bool endGrain=ab.z>.65&&b<29;
+        float2 v=b<=28?w:w.yx;
+        float grain=v.x+field*.036+speck*.008;
+        float fibres=f.fb(float2(grain*60.,v.y*3.));
+        if(endGrain){
+            float radius=length(frac(st)-.47)+field*.032;
+            float rings=.5+.5*sin(133.*radius+speck*1.7);
+            fibres=lerp(rings,speck,.23);
+            if(b==28)fibres=f.n(floor(st*7.))*.4+smoothstep(.29,.37,length(frac(st*7.)-.5))*.4;
+        }else if(b==22){
+            fibres=1.-smoothstep(.62,.76,f.fb(w*float2(4.,58.)));
+        }else if(b==28){
+            fibres=.43+.31*sin(75.4*st.x);
+            fibres+=.33*smoothstep(.86,.96,frac(st.y*3.));
+        }else if(b<=28){
+            float bark=f.n(float2(grain*29.,v.y*1.9));
+            fibres*=smoothstep(.14,.46,bark);
+        }
+        occlusion*=.47+1.05*fibres;
+        ink*=lerp(float3(.76,.62,.51),float3(1.32,1.14,.97),field);
+    }else{
+        ink*=float3(1.,1.15,.94)*(.79+.53*field);
+        // Thin highlights along foliage edges. Keep the inner woody stems dark.
+        if(Paint.g>Paint.r||b==44)ink+=ink*(.36+.48*rim);
+    }
+    ink*=max(.2,occlusion)*(1.+(grit-.5)*nearMask*.38);
+    ink+=env*(.04+rim*.74)*pow(1.-rough,3.);
+}
+if(b>=50&&b<150){
+    int id=b-49;
+    float2 uv=frac(st);
+    float2 tex=st+float(id)*.145;
+    float fleck=f.n(tex*101.);
+    float low=f.fb(tex*5.);
+    float stone=f.n(tex*33.+.9*low);
+    float scar=abs(f.n(tex*10.+low*1.33)-.49);
+    float rim=pow(1.-saturate(dot(Nrm,Ray)),4.);
+    float3 R=reflect(-Ray,Nrm);
+    float3 sky=lerp(float3(.046,.066,.032),float3(.43,.6,.87),smoothstep(-.17,.34,R.z));
+    ink=pow(max(.001,Paint.rgb),2.2);
+    rough=clamp(Tag.y*.01+(stone-.5)*.24,.065,.98);
+    float variation=.76+.29*low+.41*(stone-.37)+.27*(fleck-.5);
+    if(id<=14||(id>=51&&id<=60)||id==89){
+        if(Tag.y>57.){
+            variation*=.73+.49*smoothstep(.01,.36,low)-.33*(1.-smoothstep(.001,.028,scar));
+            ink+=.056*smoothstep(.64,.81,stone);
+        }else{
+            ink*=1.3+.35*low;
+            float flash=pow(saturate(dot(R,normalize(float3(.35,.44,.74)))),18.);
+            ink+=flash*.58+sky*.085;
+            if(id==11||id==7||id==55||id==60)ink*=1.38+.18*sin(Clock*1.74+low*3.);
+        }
+    }else if(id>=16&&id<=20){
+        float frost=smoothstep(.43,.79,stone)*smoothstep(.35,.69,low);
+        if(id<=18){
+            ink*=.76+low*.42;
+            ink+=.42*frost+.37*(1.-smoothstep(.001,.016,scar))*smoothstep(.36,.65,stone);
+        }else if(Tag.y<12.){
+            ink=sky*(.24+rim*.89)+.09*frost;
+            rough=.09;
+        }
+    }else if(id>=61){
+        if(id>=96){
+            float patina=smoothstep(.5,.73,low*.62+stone*.38+(id==97?.03:id==98?.21:id==99?.46:-.16));
+            ink=lerp(ink,float3(.054,.32,.24)*(.61+stone),patina);
+            rough=lerp(.29,.8,patina);
+            ink+=sky*ink*rim*(1.-patina);
+        }else if(id==79||id==80){
+            ink*=1.38+.73*low;
+        }else if(id==94||id==95){
+            float3 veinLight=id==94?float3(1.6,.19,.006):float3(.36,.045,1.2);
+            float bright=id==94?Paint.r:Paint.b;
+            ink+=veinLight*(smoothstep(.42,.82,bright)+.38*(1.-smoothstep(.001,.025,scar)))*(.82+.18*sin(Clock+Point.z*.1));
+        }else{
+            variation*=.84+.24*low+.18*stone;
+            ink+=.056*smoothstep(.65,.83,stone);
+            if(id==64||id==69)variation*=.35+.65*smoothstep(.001,.021,scar);
+        }
+    }else if(id>=25&&id<=27){
+        float skin=f.n(float2(tex.x*74.+low,tex.y*8.));
+        variation=.91+.13*skin+.1*low+.04*fleck;
+        if(id==27&&Paint.g>.74)ink*=3.1;
+    }else if(id<=24&&id>=21){
+        float grain=f.n(float2(tex.x*79.+low*2.,tex.y*5.));
+        variation*=.56+.87*grain;
+    }else if(id==28||id==29){
+        variation*=.81+.4*f.n(float2(tex.x*3.,tex.y*62.+low));
+    }else if(Paint.r>Paint.b*1.29&&Paint.r>Paint.g&&Tag.y>43.){
+        float2 v=ab.z>.72?tex.yx:tex;
+        float fibre=f.fb(float2(v.x*49.+.82*stone+low*3.,v.y*4.5));
+        variation*=.48+fibre*1.07;
+    }else if(id==43&&Paint.b>.64){
+        ink+=.12*sin(Clock*1.55+low*11.)*.5+.08;
+    }else if(id==39&&Paint.g>.68&&Paint.b>.55)ink*=1.6;
+    ink*=variation;
+    ink+=sky*(.048+.69*rim)*pow(1.-rough,3.);
+}
+// Continuous branching stress lines in a block-local frame. Stage comes from the actual mining controller.
+float3 delta=Point-Mine.rgb;
+if(Stage>.001&&max(abs(delta.x),max(abs(delta.y),abs(delta.z)))<54.){
+    float2 xy=(ab.z>.65?delta.xy:float2(ab.x>ab.y?delta.y:delta.x,delta.z))*.02;
+    float2 q=xy+float2(f.n(xy*6.),f.n(xy*6.+71.))*.14-.07;
+    float radius=length(q);
+    float angle=atan2(q.y,q.x+1.e-6)*1.2732395;
+    float sector=floor(angle+.5);
+    float seed=f.h(float2(sector,31.));
+    float offset=angle-sector+(seed-.5)*.67;
+    float d=abs(offset)*radius;
+    float arm=radius-.17-seed*.39;
+    if(arm>0.)d=min(d,abs(offset*radius-arm*(seed>.48?.56:-.48)));
+    float width=.005+.017*Stage;
+    float mask=1.-smoothstep(Stage*(1.12+seed*.6),Stage*(1.12+seed*.6)+.04,radius);
+    float crack=(1.-smoothstep(width*.4,width+.006,d))*mask;
+    ink*=1.-crack*.97;
+    ink+=float3(.24,.2,.16)*mask*(1.-smoothstep(.002,.008,abs(d-width-.006)));
+    rough=lerp(rough,.97,crack);
+}
+return float4(ink,rough);

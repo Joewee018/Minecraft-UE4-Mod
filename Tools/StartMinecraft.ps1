@@ -5,13 +5,26 @@ param([int]$TimeoutSec=420,[ValidateSet('superflat','debug')][string]$WorldType=
 $Mc=Join-Path $Work 'mc'; New-Item -ItemType Directory -Force -Path $Mc | Out-Null
 $Endpoint=Join-Path $Work 'bridge-endpoint.json'
 # Loom passes JVM properties through its launch.cfg, so match the project path in the DLI config argument.
-Set-Content -Path (Join-Path $Mc 'crb-world-type.txt') -Value $WorldType -Encoding ASCII
+
 $running=@(Get-McClients)
 if($running.Count -gt 0){ "Minecraft dev client already running (pid $($running[0].ProcessId))"; exit 0 }
+Set-Content -Path (Join-Path $Mc 'crb-world-type.txt') -Value $WorldType -Encoding ASCII
+# DevWorld discards earlier disposable worlds. Preserve them before this run.
+$saves=Join-Path $Mc 'saves'
+if(Test-Path $saves){
+  $archive=Join-Path $Work ('world-backups\'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+  foreach($world in Get-ChildItem -LiteralPath $saves -Directory){
+    if($world.Name -ne 'crb-woodland' -and $world.Name -notmatch '^crb-(superflat|debug)-[0-9]{8}-[0-9]{6}$'){continue}
+    if($world.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Unexpected linked save'}
+    New-Item -ItemType Directory -Path $archive -Force -ErrorAction Stop | Out-Null
+    Copy-Item -LiteralPath $world.FullName -Destination $archive -Recurse -ErrorAction Stop
+  }
+}
 # Options needed for an unfocused, host-driven client. Other settings are left as Minecraft writes them.
 $opts=Join-Path $Mc 'options.txt'
 $want=[ordered]@{ 'pauseOnLostFocus'='false'; 'onboardAccessibility'='false'; 'skipMultiplayerWarning'='true'; 'tutorialStep'='none';
   'joinedFirstServer'='true'; 'narrator'='0'; 'renderDistance'='6'; 'simulationDistance'='5'; 'maxFps'='60'; 'soundCategory_master'='0.3'; 'bobView'='true'; 'fullscreen'='false' }
+if((Test-Path $opts) -and (Select-String -Quiet -Path $opts -Pattern '^renderDistance:')){ $want.Remove('renderDistance') }
 $lines=@(); if(Test-Path $opts){ $lines=Get-Content $opts }
 foreach($k in $want.Keys){ $lines=@($lines | ? { -not $_.StartsWith("${k}:") }); $lines+="${k}:$($want[$k])" }
 Set-Content -Path $opts -Value $lines -Encoding ASCII

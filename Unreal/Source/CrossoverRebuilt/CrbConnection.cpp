@@ -145,7 +145,7 @@ bool FCrbConnection::ConnectOnce()
 	TSharedRef<FJsonObject> Hello = MakeShared<FJsonObject>();
 	Hello->SetStringField(TEXT("token"), Token);
 	Hello->SetNumberField(TEXT("protocol"), Crb::ProtocolVersion);
-	Hello->SetStringField(TEXT("host"), TEXT("CrossoverRebuilt UE4.27"));
+	Hello->SetStringField(TEXT("host"), TEXT("CrossoverRebuilt UE5.9"));
 	TArray<uint8> Bytes; Crb::Encode((uint16)Crb::EType::Hello, 0, Crb::ToJson(Hello), nullptr, Bytes);
 	if (!SendAll(Bytes.GetData(), Bytes.Num())) { CloseSocket(); return false; }
 	return true;
@@ -200,7 +200,7 @@ void FCrbConnection::ReadLoop()
 			InboundCount.Increment();
 			Inbound.Enqueue(Q);
 		}
-		if (Offset > 0) RecvBuf.RemoveAt(0, Offset, false);
+		if (Offset > 0) RecvBuf.RemoveAt(0, Offset, EAllowShrinking::No);
 		if (RecvBuf.Num() > Crb::HeaderBytes + Crb::MaxJsonBytes + Crb::MaxBinBytes) { SetError(TEXT("receive buffer overflow")); return; }
 	}
 }

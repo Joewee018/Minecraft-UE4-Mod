@@ -69,7 +69,7 @@ void ACrbHost::ApplyCraft64Look(bool bOn)
 		P.bOverride_ColorGain = bOn; P.ColorGain = FVector4(0.86f, 0.78f, 0.8f, 1.f);             // dim, slightly blood-warm world
 		P.bOverride_ColorGammaShadows = bOn; P.ColorGammaShadows = FVector4(1.05f, 0.9f, 0.95f, 1.f);
 		P.bOverride_ColorGainShadows = bOn; P.ColorGainShadows = FVector4(0.7f, 0.55f, 0.62f, 1.f);
-		P.bOverride_GrainIntensity = bOn; P.GrainIntensity = 0.18f;
+		P.bOverride_FilmGrainIntensity = bOn; P.FilmGrainIntensity = 0.18f;
 		P.bOverride_BloomIntensity = bOn; P.BloomIntensity = 1.2f;
 	}
 }

@@ -1,5 +1,14 @@
 #include "CrbHUD.h"
+#include "CrbParkour.h"
+#include "Engine/World.h"
+#include "CrbDeathOptions.h"
+#include "CrbGates.h"
 #include "CrbHost.h"
+#include "CrbSigils.h"
+#include "CrbChime.h"
+#include "CrbRitualFx.h"
+#include "CrbIncense.h"
+#include "CrbStackActions.h"
 #include "CrbMcUi.h"
 #include "EngineUtils.h"
 #include "Engine/Canvas.h"
@@ -11,19 +20,20 @@
 #include "Camera/PlayerCameraManager.h"
 #include "Components/SkeletalMeshComponent.h"
 
+#include "CrbSurvivalDraw.inl"
 namespace
 {
-	// Vanilla InventoryMenu slot -> GUI position (relative to the 176x166 panel).
-	bool SlotPos(int32 Slot, FVector2D& P)
-	{
-		if (Slot == 0) { P = FVector2D(154, 28); return true; }
-		if (Slot >= 1 && Slot <= 4) { const int32 I = Slot - 1; P = FVector2D(98 + (I % 2) * 18, 18 + (I / 2) * 18); return true; }
-		if (Slot >= 5 && Slot <= 8) { P = FVector2D(8, 8 + (Slot - 5) * 18); return true; }
-		if (Slot >= 9 && Slot <= 35) { const int32 I = Slot - 9; P = FVector2D(8 + (I % 9) * 18, 84 + (I / 9) * 18); return true; }
-		if (Slot >= 36 && Slot <= 44) { P = FVector2D(8 + (Slot - 36) * 18, 142); return true; }
-		if (Slot == 45) { P = FVector2D(77, 62); return true; }
-		return false;
-	}
+    bool SlotPos(int32 Slot,FVector2D& P){
+        if(Slot==0)P=FVector2D(262,32);
+        else if(Slot>=1&&Slot<=4)P=FVector2D(181+((Slot-1)%2)*20,22+((Slot-1)/2)*19);
+        else if((Slot>=5&&Slot<=8)||Slot==45){
+            FVector2D Half;BodyZone(Slot,P,Half);P-=FVector2D(8,8);
+        }
+        else if(Slot>=9&&Slot<=35)P=FVector2D(126+(Slot-9)%9*20,75+(Slot-9)/9*19);
+        else if(Slot>=36&&Slot<=44)P=FVector2D(126+(Slot-36)*20,143);
+        else return false;
+        return true;
+    }
 	// Vanilla menu slot -> index in the bridge's state/icon list.
 	int32 IconFor(int32 Slot)
 	{
@@ -45,7 +55,7 @@ ACrbHost* ACrbHUD::Host()
 
 // A texture can be drawn only once its render resource and sampler exist (a texture replaced or reset after a reconnect
 // briefly has neither; drawing it asserted in BatchedElements.cpp).
-static bool CrbHudTexOk(UTexture* T) { return T && T->Resource && T->Resource->SamplerStateRHI.IsValid(); }
+static bool CrbHudTexOk(UTexture* T) { return T && T->GetResource() && T->GetResource()->SamplerStateRHI.IsValid(); }
 
 void ACrbHUD::Sprite(UTexture2D* T, float X, float Y, float U, float V, float W, float H, float S, FLinearColor Tint)
 {
@@ -109,12 +119,32 @@ void ACrbHUD::ItemIcon(int32 Index, float X, float Y, float S, bool bDecorations
 	const FCrbState& St = H->GetState();
 	if (!St.Slots.IsValidIndex(Index) || St.Slots[Index].Id.IsEmpty()) return;
 	const FCrbSlot& Slot = St.Slots[Index];
-	if (Items)
-	{
-		const float TW = Items->GetSizeX(), TH = Items->GetSizeY();
-		if (CrbHudTexOk(Items)) DrawTexture(Items, X, Y, 16 * S, 16 * S, (Index % IconCols) * IconCell / TW, (Index / IconCols) * IconCell / TH, IconCell / TW, IconCell / TH, FLinearColor::White, BLEND_Translucent);
-	}
-	if (!bDecorations) return;
+	if (CrbHudTexOk(Items)){
+        const float TW=Items->GetSizeX(),TH=Items->GetSizeY();
+        const bool Seat=bDecorations&&!H->IsCreative()&&Index!=41&&(St.GameMode==TEXT("survival")||St.GameMode==TEXT("adventure"));
+        auto Layer=[&](float dx,float dy,FLinearColor color){
+            DrawTexture(Items,X+dx*S,Y+dy*S,16*S,16*S,(Index%IconCols)*IconCell/TW,(Index/IconCols)*IconCell/TH,IconCell/TW,IconCell/TH,color,BLEND_Translucent);
+        };
+        if(Seat){Layer(.84,1.12,FLinearColor(0,0,0,.61));Layer(.21,.63,FLinearColor(0,0,0,.38));}
+        Layer(0,0,FLinearColor::White);
+        if(Seat){
+            // Cast shadows over the sprite from the two raised lips. Text draws last.
+            FForge Well{this,X,Y,S};
+            for(int i=0;i<5;i++){
+                Well.R(0,i*.51,16,.55,0x080808,.31-.059*i);
+                Well.R(i*.38,0,.41,16,0x080808,.23-.042*i);
+            }
+            for(int i=0;i<5;i++){
+                float w=2.08-.41*i;
+                Well.R(-.7,-.7+.4*i,w,.44,0x745638);
+                Well.R(16.7-w,-.7+.4*i,w,.44,0x745638);
+                Well.R(-.7,16.3-.4*i,w,.44,0x63432d);
+            }
+            Well.R(-.8,16.35,17.6,.45,0xd2b887);
+            Well.R(-.8,15.89,17.6,.45,0x261911);
+        }
+    }
+    if (!bDecorations) return;
 	if (Slot.MaxDamage > 0 && Slot.Damage > 0)
 	{
 		// ItemRenderer.renderGuiItemDecorations durability bar.
@@ -150,7 +180,12 @@ void ACrbHUD::DrawOutline()
 bool ACrbHUD::InventorySlotCenter(int32 MenuSlot, FVector2D& Out) const
 {
 	FVector2D P;
-	if (InvScale <= 0 || !SlotPos(MenuSlot, P)) return false;
+	if (InvScale <= 0) return false;
+    if(CachedHost.IsValid() && CrbSurvival::Local(CachedHost.Get()).Menu){
+        const auto& Cells=CrbSurvival::Local(CachedHost.Get()).Cells;
+        if(!Cells.IsValidIndex(MenuSlot))return false;
+        P=Cells[MenuSlot].Pos;
+    }else if(!SlotPos(MenuSlot,P))return false;
 	Out = InvOrigin + (P + FVector2D(8, 8)) * InvScale;
 	return true;
 }
@@ -158,9 +193,23 @@ bool ACrbHUD::InventorySlotCenter(int32 MenuSlot, FVector2D& Out) const
 int32 ACrbHUD::InventorySlotAt(const FVector2D& M) const
 {
 	if (InvScale <= 0) return -1;
+    FVector2D LocalMouse=(M-InvOrigin)/InvScale;
+    if(CachedHost.IsValid() && CrbSurvival::Local(CachedHost.Get()).Menu){
+        const auto& Cells=CrbSurvival::Local(CachedHost.Get()).Cells;
+        for(int i=0;i<Cells.Num();i++){
+            FVector2D V=LocalMouse-Cells[i].Pos;
+            if(V.X>=-1&&V.Y>=-1&&V.X<17&&V.Y<17)return i;
+        }
+        return -1;
+    }
+    for(int i:{45,5,6,7,8}){
+        FVector2D mid,half;BodyZone(i,mid,half);
+        if(FMath::Abs(LocalMouse.X-mid.X)<half.X&&FMath::Abs(LocalMouse.Y-mid.Y)<half.Y)return i;
+    }
 	for (int32 Slot = 0; Slot <= 45; ++Slot)
 	{
-		FVector2D P; SlotPos(Slot, P);
+		if((Slot>=5&&Slot<=8)||Slot==45)continue;
+        FVector2D P; SlotPos(Slot, P);
 		const FVector2D Min = InvOrigin + (P - FVector2D(1, 1)) * InvScale;
 		if (M.X >= Min.X && M.Y >= Min.Y && M.X < Min.X + 18 * InvScale && M.Y < Min.Y + 18 * InvScale) return Slot;
 	}
@@ -171,37 +220,8 @@ void ACrbHUD::DrawInventory(float S)
 {
 	ACrbHost* H = Host();
 	const FCrbState& St = H->GetState();
-	UTexture2D* Panel = H->Textures.Get(TEXT("minecraft:textures/gui/container/inventory.png"));
-	const float W = Canvas->ClipX, Hh = Canvas->ClipY;
-	DrawRect(FLinearColor(0.006f, 0.006f, 0.006f, 0.78f), 0, 0, W, Hh); // Screen.renderBackground
-	InvScale = S;
-	InvOrigin = FVector2D(FMath::FloorToFloat(W / 2 - 88 * S), FMath::FloorToFloat(Hh / 2 - 83 * S));
-	if (Panel) Sprite(Panel, InvOrigin.X, InvOrigin.Y, 0, 0, 176, 166, S);
-	else DrawRect(FLinearColor(0.78f, 0.78f, 0.78f, 1), InvOrigin.X, InvOrigin.Y, 176 * S, 166 * S);
-	McText(TEXT("Crafting"), InvOrigin.X + 97 * S, InvOrigin.Y + 8 * S, FLinearColor(FColor(0x40, 0x40, 0x40)), S, false);
-	float MX = 0, MY = 0;
-	APlayerController* PC = GetOwningPlayerController();
-	if (PC) PC->GetMousePosition(MX, MY);
-	const int32 Hover = InventorySlotAt(FVector2D(MX, MY));
-	for (int32 Slot = 0; Slot <= 45; ++Slot)
-	{
-		FVector2D P; SlotPos(Slot, P);
-		const float X = InvOrigin.X + P.X * S, Y = InvOrigin.Y + P.Y * S;
-		const int32 Icon = IconFor(Slot);
-		if (St.Slots.IsValidIndex(Icon) && !St.Slots[Icon].Id.IsEmpty()) { ItemIcon(Icon, X, Y, S, true); ++Drawn.InventoryIcons; }
-		if (Slot == Hover) DrawRect(FLinearColor(1, 1, 1, 0.5f), X, Y, 16 * S, 16 * S);
-	}
-	// Cursor (carried) stack follows the mouse; tooltip for hovered stack.
-	if (St.Slots.IsValidIndex(41) && !St.Slots[41].Id.IsEmpty()) ItemIcon(41, MX - 8 * S, MY - 8 * S, S, true);
-	else if (Hover >= 0 && St.Slots.IsValidIndex(IconFor(Hover)) && !St.Slots[IconFor(Hover)].Id.IsEmpty())
-	{
-		const FString& Name = St.Slots[IconFor(Hover)].Name;
-		const float TW = McWidth(Name) * S;
-		const float TX = MX + 12 * S, TY = MY - 12 * S;
-		DrawRect(FLinearColor(0.063f, 0.0f, 0.063f, 0.94f), TX - 3 * S, TY - 3 * S, TW + 6 * S, 14 * S);
-		McText(Name, TX, TY, FLinearColor::White, S);
-	}
-	Drawn.bInventory = true;
+	#include "CrbInventory.inl"
+    Drawn.bInventory = true;
 }
 
 // ---------------- creative inventory (vanilla CreativeModeInventoryScreen layout) ----------------
@@ -397,7 +417,7 @@ void ACrbHUD::DrawChat(float S)
 	ACrbHost* H = Host();
 	const FCrbState& St = H->GetState();
 	const float Hh = Canvas->ClipY;
-	float Bottom = Hh / S - 40; // ChatComponent: lines stack up from (screen height - 40) GUI px
+	float Bottom = Hh / S - (H->IsCreative()?40:77); // ChatComponent: lines stack up from (screen height - 40) GUI px
 	for (const FCrbState::FChatLine& L : St.Chat)
 	{
 		if (L.Age >= 200) continue;
@@ -440,6 +460,52 @@ void ACrbHUD::DrawHUD()
 	if (!H || !Canvas) return;
 	const FCrbState& St = H->GetState();
 	const float W = Canvas->ClipX, Hh = Canvas->ClipY;
+    if(const auto* Cinema=FCrbGates::Hosts().Find(H)){
+        if(Cinema->TravelTime<5.4 && Cinema->Passage.IsValid() && !St.bDead && !H->IsMenuOpen())return;
+    }
+    // Observe the server state, including delayed respawns. The existing
+    // Slate menu and its buttons remain usable throughout the effect.
+    if(St.bValid){
+        const double Now=FPlatformTime::Seconds();
+        if(St.bDead!=bWasDead){bWasDead=St.bDead;LifeTransition=Now;}
+        const float Age=float(Now-LifeTransition);
+        if(!H->IsEldenCombatActive() && CrbDeathOptions::Enabled() && (bWasDead || Age<1.85f)){
+            const float Progress=FMath::SmoothStep(0.f,1.65f,Age);
+            const float Fade=bWasDead?1.f:1.f-Progress;
+            const float Unit=Hh/720.f;
+            const float Bars=Hh*.087f*(bWasDead?Progress:Fade);
+            DrawRect(FLinearColor(.005f,.002f,.014f,.86f),0,0,W,Bars);
+            DrawRect(FLinearColor(.005f,.002f,.014f,.86f),0,Hh-Bars,W,Bars);
+            DrawRect(bWasDead?FLinearColor(.052f,.004f,.037f,.36f*Progress):FLinearColor(.28f,.66f,.72f,.54f*Fade),0,0,W,Hh);
+            FRandomStream Seeds(607);
+            for(int I=0;I<136;I++){
+                float Angle=Seeds.FRand()*2.f*PI;
+                float Rate=Seeds.FRand();
+                float Phase=Seeds.FRand();
+                float Travel=bWasDead?FMath::Fmod(Phase+Age*(.048f+.12f*Rate),1.f):Progress;
+                float Radius=bWasDead?.14f+Rate*.54f+Travel*.16f:.03f+Travel*(.22f+.59f*Rate);
+                Angle+=bWasDead?.28f*Travel:1.28f*Progress;
+                float X=W*(.5f+FMath::Cos(Angle)*Radius*.81f);
+                float Y=Hh*(.5f+FMath::Sin(Angle)*Radius-.17f*Travel);
+                if(Y<Bars || Y>Hh-Bars)continue;
+                float Alpha=bWasDead?FMath::Sin(PI*Travel)*.88f:Fade;
+                float Size=Unit*(1.2f+5.f*Phase);
+                FLinearColor Hue=bWasDead?FLinearColor(1,.12f+.46f*Phase,.12f,Alpha):FLinearColor(.5f+Phase*.5f,1.f,.94f,Alpha);
+                DrawRect(Hue,X,Y,Size,Size);
+                if(I%7==0)DrawLine(X-Size,Y+.5f*Size,X+Size*2,Y+.5f*Size,Hue,Unit);
+            }
+            if(!bWasDead){
+                for(int Ring=0;Ring<3;Ring++){
+                    float Radius=FMath::Max(0.f,(Progress-Ring*.105f)*W*.66f);
+                    for(int I=0;I<64;I++){
+                        float A=I*PI/32.f,B=A+PI/32.f;
+                        DrawLine(W*.5f+Radius*FMath::Cos(A),Hh*.5f+Radius*FMath::Sin(A),
+                            W*.5f+Radius*FMath::Cos(B),Hh*.5f+Radius*FMath::Sin(B),FLinearColor(.66f,1,.95f,.46f*Fade),Unit*(3-Ring));
+                    }
+                }
+            }
+        }
+    }else{bWasDead=false;LifeTransition=-100.;}
 	// Vanilla "auto" GUI scale: largest integer scale that keeps 320x240 GUI pixels on screen (max 4).
 	const float S = FMath::Clamp(FMath::FloorToFloat(FMath::Min(W / 320.f, Hh / 240.f)), 1.f, 4.f);
 	Drawn = FCrbHudDrawn(); Drawn.Scale = S; Drawn.Time = FPlatformTime::Seconds();
@@ -456,7 +522,7 @@ void ACrbHUD::DrawHUD()
 
 	Drawn.bOutline = H->bOutlineVisible;
 	// Custom Avatar add-on and Craft 64 (its own Doom-style HUD) hide the crosshair, hotbar, vitals and held-item name
-	const bool bAvatar = H->IsAvatarActive() || (H->IsCraft64Active() && St.C64.bOn) || (H->IsEldenRingStyle() && St.EC.bOn);   // Elden Ring style: its own HUD
+	const bool bAvatar = H->IsAvatarActive() || (H->IsCraft64Active() && St.C64.bOn);   // Elden Ring style: its own HUD
 	Drawn.bAvatarHud = bAvatar;
 	if (!H->IsMenuOpen() && H->IsPhysicsPortalActive() && St.bValid)
 	{
@@ -471,16 +537,161 @@ void ACrbHUD::DrawHUD()
 		Sprite(Icons, FMath::FloorToFloat(W / 2 - 7.5f * S), FMath::FloorToFloat(Hh / 2 - 7.5f * S), 0, 0, 15, 15, S, FLinearColor(1, 1, 1, 0.85f)); // crosshair
 	DrawTitle();
 	if (St.bValid && H->IsCraft64Active() && St.C64.bOn) DrawCraft64(S);
-	if (St.bValid && H->IsEldenCombatActive() && St.EC.bOn) DrawEldenCombat(S);
+	if (St.bValid && H->IsEldenCombatActive() && St.EC.bOn) {
+        if(!H->IsMenuOpen() && !H->bInventoryOpen && H->ECHurtFlash>0)
+            DrawRect(FLinearColor(.36f,.018f,.01f,H->ECHurtFlash*.46f),0,0,W,Hh);
+        // Button prompts follow server time, interpolating only the fraction of a tick.
+        const int Window=St.EC.Reaction;
+        const bool Follow=St.EC.Act==TEXT("FOLLOW");
+        const bool Visible=!H->IsMenuOpen() && !H->bInventoryOpen && !St.bDead;
+        static bool Pad=false;
+        if(auto* PC=GetOwningPlayerController()){
+            if(FMath::Abs(PC->GetInputAnalogKeyState(EKeys::Gamepad_LeftX))>.32f ||
+               FMath::Abs(PC->GetInputAnalogKeyState(EKeys::Gamepad_LeftY))>.32f)Pad=true;
+            for(auto Key:{EKeys::Gamepad_LeftTrigger,EKeys::Gamepad_RightTrigger,EKeys::Gamepad_LeftShoulder,EKeys::Gamepad_FaceButton_Right})
+                if(PC->WasInputKeyJustPressed(Key))Pad=true;
+            for(auto Key:{EKeys::LeftMouseButton,EKeys::R,EKeys::F,EKeys::C,EKeys::LeftAlt,EKeys::W,EKeys::A,EKeys::S,EKeys::D,EKeys::RightMouseButton})
+                if(PC->WasInputKeyJustPressed(Key))Pad=false;
+        }
+        const double Clock=FPlatformTime::Seconds();
+        static int PreviousWindow=0;
+        static double Changed=0,MissUntil=0,ThreatUntil=0;
+        if(Window>0)ThreatUntil=Clock+.18;
+        static int64 LastHurt=-1;
+        const int Ticks=Follow?FMath::Max(1,St.EC.Len-St.EC.T):Window;
+        if(PreviousWindow!=Ticks){Changed=Clock;PreviousWindow=Ticks;}
+        if(LastHurt>=0 && LastHurt!=St.EC.HurtSeq && !Window && Clock<ThreatUntil && Visible && !Follow && St.EC.Act!=TEXT("STAGGER"))
+            MissUntil=Clock+.58;
+        LastHurt=St.EC.HurtSeq;
+        const FLinearColor Ink(.009,.006,.005,.92),Brass(.57,.29,.08),Ivory(1,.85,.57);
+        auto Rule=[&](float X,float Y,float Half,FLinearColor C){
+            DrawLine(X-Half,Y,X+Half,Y,C,.52f*S);
+            for(float Side:{-1.f,1.f}){
+                float Tip=X+Side*Half;
+                DrawRect(C,Tip-1.5f*S,Y-.5f*S,3*S,S);
+                DrawRect(C,Tip-.5f*S,Y-1.5f*S,S,S*3);
+            }
+        };
+        if(Visible && (Follow || Window)){
+            if(Follow)DrawRect(FLinearColor(.103f,.102f,.096f,.19f),0,0,W,Hh);
+            const bool Defence=!Follow && Window>0;
+            const float Rem=FMath::Clamp((FMath::Abs(Ticks)-FMath::Clamp(float(Clock-Changed)*20.f,0.f,1.f))/
+                (Follow?float(FMath::Max(1,St.EC.Len)):Defence?14.f:18.f),0.f,1.f);
+            const bool Sweet=Defence && Window<=6 && Window>=2;
+            const FLinearColor Accent=Sweet?FLinearColor(1,.94,.72):Rem<.18f?FLinearColor(.95,.18,.06):FLinearColor(.98,.59,.19);
+            auto Badge=[&](float X,const FString& Key,const FString& Label){
+                float Y=Hh*.265f;
+                // Enamel inset with a double brass rim. The outer ring closes onto the inner one.
+                auto Ring=[&](float Radius,float Thickness,FLinearColor C){
+                    float PrevX=X,PrevY=Y-Radius*S;
+                    for(int N=1;N<=40;N++){
+                        float Angle=N*(2.f*PI/40.f);
+                        float Px=X+Radius*S*FMath::Sin(Angle),Py=Y-Radius*S*FMath::Cos(Angle);
+                        DrawLine(PrevX,PrevY,Px,Py,C,S*Thickness);
+                        PrevX=Px;PrevY=Py;
+                    }
+                };
+                const float Ease=Rem*Rem*(3-2*Rem);
+                const float Pulse=FMath::Square(FMath::Sin(PI*(1-Rem)));
+                if(Pad){
+                    Ring(6.55f,12.9f,Ink);
+                    Ring(12.8f,.95f,Brass);Ring(11.35f,.42f,Ivory);
+                    Ring(13.5f+Ease*10.f,1.f+.45f*Pulse,Accent);
+                    McText(Key,X-McWidth(Key)*S*.5f,Y-3.75f*S,Ivory,S);
+                }else{
+                    // Fixed silhouette for the binding, converging three-sided timer.
+                    auto Fill=[&](float U,float V,float Width,float Height,FLinearColor Color){
+                        DrawRect(Color,X+U*S,Y+V*S,Width*S,Height*S);
+                    };
+                    if(Key==TEXT("LMB")){
+                        for(int J=-10;J<=10;++J){
+                            float Half=7.f-FMath::Max(0,FMath::Abs(J)-6)*.8f;
+                            Fill(-Half,J,2*Half,1.05f,Brass);
+                            if(FMath::Abs(J)<10)Fill(1-Half,J,Half*2-2,1.05f,Ink);
+                        }
+                        float Press=.5f+.5f*FMath::Cos((1-Rem)*PI*4);
+                        Fill(-5,-8+Press,4.5f,7-Press,Accent);
+                        Fill(0,-9,.5f,9,Brass);Fill(-6,-.5f,12,.5f,Brass);
+                        Fill(-.8f,-7,1.6f,3,Ivory);
+                    }else{
+                        Fill(-8,-7,16,16,Brass);Fill(-7,-8,14,18,Brass);
+                        Fill(-7,-7,14,15,Ink);Fill(-6,-7,12,.55f,Ivory);
+                        Fill(-6,6,12,.5f,Brass);
+                        McText(Key,X-McWidth(Key)*S*.5f,Y-4*S,Ivory,S);
+                    }
+                    float Radius=(24+Ease*10)*S;
+                    for(int J=0;J<3;++J){
+                        float Angle=2*PI*J/3;
+                        float U=X+Radius*FMath::Sin(Angle),V=Y-Radius*FMath::Cos(Angle);
+                        float End=Angle+2*PI/3;
+                        float P=X+Radius*FMath::Sin(End),Q=Y-Radius*FMath::Cos(End);
+                        DrawLine(U,V,P,Q,Ink,S*1.75f);
+                        DrawLine(U,V,P,Q,Accent,S*(.72f+.34f*Pulse));
+                        DrawRect(Ivory,U-S,V-S,S*2,S*2);
+                    }
+                }
+                McText(Label,X-McWidth(Label)*S*.5f,Y+25*S,Accent,S);
+            };
+            if(Defence){
+                Badge(W*.5f-32*S,Pad?TEXT("B"):TEXT("C"),TEXT("Evade"));
+                Badge(W*.5f+32*S,Pad?TEXT("LB"):TEXT("F"),TEXT("Parry"));
+            }else if(Follow)Badge(W*.5f,Pad?TEXT("LT"):TEXT("LMB"),TEXT("Strike"));
+            else Badge(W*.5f,Pad?TEXT("RT"):TEXT("R"),TEXT("Counter"));
+        }
+        // Rotate the live resource-pack crosshair once per confirmed damage event.
+        const float ImpactAge=float(FPlatformTime::Seconds()-H->ECDamageTime);
+        if(Icons && ImpactAge>=0 && ImpactAge<.21f && !H->IsMenuOpen() && !H->bInventoryOpen){
+            const float Fade=1.f-FMath::SmoothStep(.055f,.21f,ImpactAge);
+            const float Span=(13.f+4.f*Fade)*S;
+            if(ImpactAge<.145f){
+                const float Travel=FMath::Sqrt(ImpactAge/.145f);
+                const float Rotation=.52f+.37f*(St.EC.DamageSeq%4);
+                for(int32 I=0;I<4;I++){
+                    float Angle=Rotation+I*1.5707963f;
+                    float DX=S*FMath::Cos(Angle),DY=S*FMath::Sin(Angle);
+                    float Inner=7+12*Travel,Outer=Inner+5*(1-Travel);
+                    DrawLine(.5f*W+DX*Inner,.5f*Hh+DY*Inner,.5f*W+DX*Outer,.5f*Hh+DY*Outer,
+                        FLinearColor(1,.68f,.29f,.85f*(1-Travel)),.8f*S);
+                }
+            }
+            const float Tilt=24.f+float((St.EC.DamageSeq*29)%43);
+            DrawTexture(Icons,(W-Span)*.5f,(Hh-Span)*.5f,Span,Span,0,0,15.f/256.f,15.f/256.f,
+                FLinearColor(1,.94f,.83f,Fade),BLEND_Translucent,1.f,false,Tilt,FVector2D(.5,.5));
+        }
+        const bool Miss=Clock<MissUntil || H->ECBanner==TEXT("MISS") || H->ECBanner==TEXT("COUNTERED");
+        const float RewardAge=Clock<MissUntil?float(Clock-MissUntil+.58):float(Clock-H->ECBannerTime);
+        const FString Reward=Miss?TEXT("Miss"):H->ECBanner==TEXT("PERFECT")?TEXT("Perfect Strike"):
+            H->ECBanner==TEXT("CRITICAL")?TEXT("Critical Hit"):H->ECBanner==TEXT("GUARD COUNTER")?TEXT("Guard Counter"):
+            H->ECBanner==TEXT("PARRY")?TEXT("Parry"):TEXT("");
+        if(Visible && !Window && !Follow && RewardAge>=0 && RewardAge<.85f && !Reward.IsEmpty()){
+            float Fade=1.f-FMath::SmoothStep(.46f,.85f,RewardAge);
+            float X=W*.5f,Y=Hh*.245f-S*4*FMath::SmoothStep(0.f,.28f,RewardAge);
+            float Half=S*(McWidth(Reward)*.5f+11.f);
+            FLinearColor C=Miss?FLinearColor(1,.32,.17):Ivory; C.A=Fade;
+            if(Miss){
+                const float R=(17.f+5.f*FMath::SmoothStep(0.f,.44f,RewardAge))*S;
+                for(int I=0;I<32;++I){
+                    float A=I*PI/16,B=A+PI/16;
+                    DrawLine(X+R*FMath::Sin(A),Y+R*FMath::Cos(A),X+R*FMath::Sin(B),Y+R*FMath::Cos(B),C,.8f*S);
+                }
+            }else{
+                Rule(X,Y-8*S,Half,FLinearColor(.67,.37,.12,Fade));
+                Rule(X,Y+8*S,Half,FLinearColor(.67,.37,.12,Fade));
+            }
+            McText(Reward,X-McWidth(Reward)*S*.5f,Y-4*S,C,S);
+        }
+    }
 	if (St.bValid && St.Zm.IsActive()) DrawZombies(S);
-	if (St.bValid && !H->IsMenuOpen()) DrawChat(S);
+	if (St.bValid && !H->IsMenuOpen() && !(H->IsEldenCombatActive() && St.EC.Act==TEXT("FOLLOW"))) DrawChat(S);
 	if (St.bValid)
 	{
 		const bool bSpectator = H->IsSpectator();
 		const float CX = FMath::FloorToFloat(W / 2);
 		const float HX = CX - 91 * S, HY = Hh - 22 * S;
 		Drawn.Hotbar = FVector2D(HX, HY);
-		// Spectators have no hotbar or vitals (vanilla Gui: spectator GUI only).
+
+#include "CrbHotbar.inl"
+// Spectators have no hotbar or vitals (vanilla Gui: spectator GUI only).
 		if (!bSpectator && !bAvatar) { Drawn.bHotbar = true;
 		if (Widgets) { Sprite(Widgets, HX, HY, 0, 0, 182, 22, S); Sprite(Widgets, HX - S + St.Selected * 20 * S, HY - S, 0, 22, 24, 22, S); }
 		else { DrawRect(FLinearColor(0, 0, 0, 0.5f), HX, HY, 182 * S, 22 * S); DrawRect(FLinearColor(1, 1, 1, 0.6f), HX + St.Selected * 20 * S, HY, 22 * S, 2 * S); }
@@ -490,7 +701,8 @@ void ACrbHUD::DrawHUD()
 		for (int32 I = 0; I < 9 && !bSpectator && !bAvatar; ++I)
 			if (St.Slots.IsValidIndex(I) && !St.Slots[I].Id.IsEmpty()) { ItemIcon(I, HX + (3 + I * 20) * S, HY + 3 * S, S, true); ++Drawn.HotbarIcons; }
 
-		// Selected item name (Gui.renderSelectedItemName): shown for 2 s after the held item changes.
+		}
+        // Selected item name (Gui.renderSelectedItemName): shown for 2 s after the held item changes.
 		const FString HeldId = St.Slots.IsValidIndex(St.Selected) ? St.Slots[St.Selected].Id : FString();
 		if (St.Selected != LastSelected || HeldId != LastItemId) { LastSelected = St.Selected; LastItemId = HeldId; NameShownAt = FPlatformTime::Seconds(); }
 		const double Age = FPlatformTime::Seconds() - NameShownAt;
@@ -498,58 +710,8 @@ void ACrbHUD::DrawHUD()
 		{
 			const FString& Name = St.Slots[St.Selected].Name;
 			const float Alpha = FMath::Clamp((2.0f - (float)Age) / 0.5f, 0.f, 1.f);
-			McText(Name, FMath::FloorToFloat(CX - McWidth(Name) * S / 2), Hh - 59 * S, FLinearColor(1, 1, 1, Alpha), S);
+			McText(Name, FMath::FloorToFloat(CX - McWidth(Name) * S / 2), Hh - (Custom?65:59) * S, FLinearColor(1, 1, 1, Alpha), S);
 			Drawn.HeldName = Name;
-		}
-		const bool bSurvival = (St.GameMode == TEXT("survival") || St.GameMode == TEXT("adventure")) && !bAvatar;
-		if (bSurvival)
-		{
-			const float XY = Hh - 29 * S;
-			Drawn.XpBar = FVector2D(HX, XY);
-			const int32 Fill = (int32)(St.XpProgress * 183.f);
-			Drawn.XpFillPixels = Fill;
-			if (Icons) { Sprite(Icons, HX, XY, 0, 64, 182, 5, S); if (Fill > 0) Sprite(Icons, HX, XY, 0, 69, Fill, 5, S); }
-			if (St.XpLevel > 0)
-			{
-				const FString L = FString::FromInt(St.XpLevel);
-				const float TX = FMath::FloorToFloat(CX - McWidth(L) * S / 2), TY = Hh - 35 * S;
-				for (int32 K = 0; K < 4; ++K) McText(L, TX + (K == 0 ? S : K == 1 ? -S : 0), TY + (K == 2 ? S : K == 3 ? -S : 0), FLinearColor::Black, S, false);
-				McText(L, TX, TY, FLinearColor(FColor(0x80, 0xFF, 0x20)), S, false);
-				Drawn.XpLevel = St.XpLevel;
-			}
-			const float RowY = Hh - 39 * S;
-			Drawn.Hearts = FVector2D(HX, RowY);
-			const int32 HeartSlots = FMath::Min(10, FMath::CeilToInt(St.MaxHealth / 2.f));
-			const int32 HP = FMath::CeilToInt(St.Health);
-			for (int32 I = 0; I < HeartSlots; ++I)
-			{
-				const float X = HX + I * 8 * S;
-				if (Icons) Sprite(Icons, X, RowY, 16, 0, 9, 9, S);
-				++Drawn.HeartContainers;
-				if (I * 2 + 1 < HP) { if (Icons) Sprite(Icons, X, RowY, 52, 0, 9, 9, S); ++Drawn.FullHearts; }
-				else if (I * 2 + 1 == HP) { if (Icons) Sprite(Icons, X, RowY, 61, 0, 9, 9, S); ++Drawn.HalfHearts; }
-			}
-			if (St.Armor > 0)
-			{
-				const float AY = RowY - 10 * S;
-				Drawn.Armor = FVector2D(HX, AY);
-				for (int32 I = 0; I < 10; ++I)
-				{
-					const float X = HX + I * 8 * S;
-					if (I * 2 + 1 < St.Armor) { if (Icons) Sprite(Icons, X, AY, 34, 9, 9, 9, S); ++Drawn.ArmorFull; }
-					else if (I * 2 + 1 == St.Armor) { if (Icons) Sprite(Icons, X, AY, 25, 9, 9, 9, S); ++Drawn.ArmorHalf; }
-					else { if (Icons) Sprite(Icons, X, AY, 16, 9, 9, 9, S); ++Drawn.ArmorEmpty; }
-				}
-			}
-			const float FR = CX + 91 * S;
-			Drawn.Food = FVector2D(FR, RowY);
-			for (int32 I = 0; I < 10; ++I)
-			{
-				const float X = FR - I * 8 * S - 9 * S;
-				if (Icons) Sprite(Icons, X, RowY, 16, 27, 9, 9, S);
-				if (I * 2 + 1 < St.Food) { if (Icons) Sprite(Icons, X, RowY, 52, 27, 9, 9, S); ++Drawn.FoodFull; }
-				else if (I * 2 + 1 == St.Food) { if (Icons) Sprite(Icons, X, RowY, 61, 27, 9, 9, S); ++Drawn.FoodHalf; }
-			}
 		}
 		if (H->Weapon != ECrbWeapon::Hand && !H->IsMenuOpen())
 		{
@@ -563,7 +725,20 @@ void ACrbHUD::DrawHUD()
 			DrawRect(FLinearColor(1, 1, 1, 0.5f), CX - 3 * S, CY - 3 * S, 6 * S, 6 * S);
 			Drawn.bReticle = true;
 		}
-		if (H->bInventoryOpen) { if (H->IsCreative()) DrawCreative(S); else DrawInventory(S); }
+		if(!bAvatar && !bSpectator && !H->IsCreative() && !H->bInventoryOpen && !H->IsMenuOpen() &&
+            (St.EC.bOn || CrbParkour::Enabled() || St.EC.Stamina<St.EC.MaxStamina)){
+            const float Energy=FMath::Clamp(St.EC.Stamina/FMath::Max(1.f,St.EC.MaxStamina),0.f,1.f);
+            const float Y=HY-19.6f*S;
+            const FLinearColor Brass(.44f,.27f,.11f),Dark(.014f,.009f,.008f);
+            for(float Sign:{-1.f,1.f}){
+                const float L=CX+Sign*50*S;
+                DrawRect(Brass,L-39*S,Y,78*S,3*S);
+                DrawRect(Dark,L-38.6*S,Y+.35*S,77.2*S,2.3*S);
+                if(Energy>.001f)DrawRect(Energy<.25f?FLinearColor(.74f,.2f,.045f):FLinearColor(.16f,.48f,.34f),
+                    L-(Sign<0?38:76*Energy-38)*S,Y+.75*S,76*Energy*S,1.5*S);
+            }
+        }
+        if (H->bInventoryOpen) { if (H->IsCreative() && !CrbSurvival::Local(H).Menu) DrawCreative(S); else DrawInventory(S); }
 	}
 	Drawn.EnemyBars = 0;
 	for (const FCrbPlayerAvatar::FEnemy& E : H->PlayerAvatar.Enemies)
@@ -876,7 +1051,7 @@ void ACrbHUD::DrawEldenCombat(float S)
 			D ? *D->Clip : TEXT("-"), D ? D->Time : 0.f, D ? D->Length : 0.f, *E.Weapon, H->ECSteve.WeaponVoxels, E.Lock.Id, E.Hits, E.Attacks, E.Dodges, E.MobsTracked, E.Dummies);
 		McText(L, 6 * S, Y0 + 20 * S, FLinearColor(0.8f, 1.f, 0.8f), S * 0.75f);
 	}
-	Drawn.bECWeaponDrawn = H->ECSteve.WeaponVisible();
+	Drawn.bECWeaponDrawn = !E.Item.IsEmpty() && !H->Avatar.bSuppressPlayer;
 }
 
 // Elden Ring Combat (Steve) HUD: no Minecraft hotbar / hearts / font. Thin HP and stamina bars top-left with the lagging
@@ -1002,5 +1177,5 @@ void ACrbHUD::DrawEldenRing(float S)
 			D ? *D->Clip : TEXT("-"), D ? D->Time : 0.f, D ? D->Length : 0.f, *E.Weapon, H->ECSteve.WeaponTris, H->ECSteve.TrailQuads, E.Lock.Id, E.Hits, E.Attacks, E.Dodges),
 			X0, Y0 + 30 * U, FLinearColor(0.8f, 1.f, 0.8f), Small, U * 1.3f, false);
 	}
-	Drawn.bECWeaponDrawn = H->ECSteve.WeaponVisible();
+	Drawn.bECWeaponDrawn = !E.Item.IsEmpty() && !H->Avatar.bSuppressPlayer;
 }

@@ -1,0 +1,7 @@
+# Fire in the Unreal client
+
+Minecraft controls ignition, damage, rain, spread, fuel removal and extinguishing. This client reads vanilla fire and soul fire states. The Unreal proxy is a depth-clipped volume with animated turbulence. Adjacent new fire grows from the nearest recent flame over 0.84 seconds. An isolated ignition grows in place. Smoke can linger for 2.4 seconds after removal. No server delays or extra damage are added.
+
+Ground flames use pale smoke. Adjacent wood, leaves, wool, carpet, hay and coal change the tint when detected at ignition. Fuel classification is an approximation based on visible block states. If a fuel is already gone when the update arrives, the client can only see what remains. A complete section arriving in one update has no intermediate history. Smoke is a local visual plume and does not accumulate indoors.
+
+The bridge identifies fire and soul fire by block type with either resource pack. Lit campfires and soul campfires use the same volume above the logs. Only their flame faces are removed, so the logs and embers keep the selected pack's appearance. Unlit campfires produce no volume. The replacement also filters nearby large smoke and campfire smoke particles. Torches, burning entities and screen overlays use separate rendering paths. BuildFire.py generates M_CrbFire from Fire.ush. Rebuild the Fabric bridge to include the filter for large smoke sprites near fire.

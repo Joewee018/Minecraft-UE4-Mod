@@ -1,5 +1,7 @@
 #include "CrbPawn.h"
 #include "CrbHost.h"
+#include "CrbStackActions.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Camera/CameraComponent.h"
 #include "Components/InputComponent.h"
 #include "EngineUtils.h"
@@ -65,6 +67,21 @@ void ACrbPawn::SetupPlayerInputComponent(UInputComponent* In)
 	In->BindAction(TEXT("Recall"), IE_Pressed, this, &ACrbPawn::Recall);
 	In->BindAction(TEXT("Interact"), IE_Pressed, this, &ACrbPawn::InteractDown);
 	In->BindAction(TEXT("Interact"), IE_Released, this, &ACrbPawn::InteractUp);
+    for(const FKey& Key : {EKeys::Q,EKeys::G}){
+        for(bool Stack : {false,true}){
+            FInputKeyBinding Drop(FInputChord(Key,false,Stack,false,false),IE_Pressed);
+            Drop.bConsumeInput=false;
+            Drop.KeyDelegate.GetDelegateForManualSet().BindWeakLambda(this,[this,Stack,Key]{
+                auto* H=GetHost();
+                if(!H || H->IsMenuOpen() || H->IsMainHandEmpty() || H->IsZombiesActive()
+                    || (Key==EKeys::Q && H->IsEldenCombatActive())) return;
+                auto Args=MakeShared<FJsonObject>();
+                Args->SetBoolField(TEXT("stack"),Stack);
+                H->SendCommand(TEXT("item.drop"),Args);
+            });
+            In->KeyBindings.Add(Drop);
+        }
+    }
 	// Text entry for the creative search tab (letters, digits, space, backspace).
 	FInputKeyBinding AnyKey(FInputChord(EKeys::AnyKey), IE_Pressed);
 	AnyKey.bConsumeInput = false;
@@ -106,6 +123,7 @@ void ACrbPawn::Escape()
 	// Vanilla: Esc closes the open screen; otherwise it opens the pause menu (never quits directly).
 	ACrbHost* H = GetHost();
 	if (!H || H->bDeathOpen) return;
+	if(H->bInventoryOpen && CrbStacks::Local(H).Open){CrbStacks::Clear(H);return;}
 	if (H->IsMenuOpen()) { H->CloseMenus(); return; }
 	H->TogglePause();
 }
@@ -128,6 +146,68 @@ void ACrbPawn::Tick(float DeltaSeconds)
 		FVector2D Size; GEngine->GameViewport->GetViewportSize(Size);
 		if (Size.Y > 0) Camera->SetFieldOfView(FMath::RadiansToDegrees(2.f * FMath::Atan(FMath::Tan(FMath::DegreesToRadians(35.f)) * Size.X / Size.Y)));
 	}
+}
+
+namespace {
+    // Bounds are block coordinates, so an origin rebase cannot move the cutaway.
+    struct FRoomView {
+        TWeakObjectPtr<ACrbHost> Owner;
+        FVector2D Last;
+        double Heading=0, Goal=0, Candidate=0, Travel=0;
+        uint64 Frame=0;
+        bool Update(ACrbHost* H, double Yaw, FVector& Focus, FRotator& Rotation, float& Length){
+            const auto& S=H->GetState();
+            int X=FMath::FloorToInt(S.X), Y=FMath::FloorToInt(S.Y+.12), Z=FMath::FloorToInt(S.Z);
+            auto Structure=[&](int x,int y,int z,bool Roof){
+                auto* M=H->World.Model(H->World.StateAt(FIntVector(x,y,z)));
+                if(!M || M->bAir || M->bWaterOnly || M->State.Contains(TEXT("_leaves")))return false;
+                const FString& Id=M->State;
+                if(Id.Contains(TEXT("glass")))return true;
+                if(Roof)return (M->bOpaqueCube && !Id.Contains(TEXT("_log"))) || Id.Contains(TEXT("_stairs")) || Id.Contains(TEXT("_slab"));
+                return M->bOpaqueCube || Id.Contains(TEXT("_door"));
+            };
+            auto Covered=[&](int x,int z){
+                for(int y=Y+2;y<=Y+10;++y)if(Structure(x,y,z,true))return true;
+                return false;
+            };
+            if(!Covered(X,Z) || int(Covered(X-1,Z))+Covered(X+1,Z)+Covered(X,Z-1)+Covered(X,Z+1)<2)return false;
+            auto Wall=[&](int dx,int dz){
+                for(int d=1;d<=16;d++){
+                    const int x=X+d*dx,z=Z+d*dz;
+                    if(!Structure(x,Y+1,z,false))continue;
+                    // A single high cabinet or chimney is not the outside wall.
+                    if(Structure(x+dz,Y+1,z+dx,false)||Structure(x-dz,Y+1,z-dx,false))return d;
+                }
+                return 0;
+            };
+            const int W=Wall(-1,0),E=Wall(1,0),N=Wall(0,-1),B=Wall(0,1);
+            if(!W||!E||!N||!B)return false;
+            const FVector Mid=H->Coords.ToUE(X+.5+(E-W)*.5,Y,Z+.5+(B-N)*.5);
+            const FLinearColor Span((N+B-1)*50.f,(W+E-1)*50.f,245.f);
+            for(auto* M:H->World.GetMaterials())if(M){
+                M->SetVectorParameterValue(TEXT("RoomMid"),FLinearColor(Mid.X,Mid.Y,Mid.Z));
+                M->SetVectorParameterValue(TEXT("RoomSpan"),Span);
+            }
+            const FVector2D Here(S.Z,-S.X);
+            const double Cardinal=90.*FMath::RoundToInt(FRotator::NormalizeAxis(Yaw)/90.);
+            const FVector2D Move=Here-Last;
+            if(Owner.Get()!=H || Frame+1<GFrameCounter || Move.SizeSquared()>4.){
+                Owner=H;Heading=Goal=Candidate=Cardinal;Travel=0.;
+                UE_LOG(LogTemp,Display,TEXT("Interior camera at %d %d %d"),X,Y,Z);
+            }else{
+                if(Candidate!=Cardinal){Travel=0.;Candidate=Cardinal;}
+                const double Forward=FVector2D::DotProduct(Move,FVector2D(FRotator(0,Cardinal,0).Vector()));
+                Travel=FMath::Max(0.,Travel+Forward);
+                if(Travel>.68){Goal=Cardinal;Travel=0.;}
+                Heading+=FMath::FindDeltaAngleDegrees(Heading,Goal)*(1.-FMath::Exp(-6.*H->GetWorld()->GetDeltaSeconds()));
+            }
+            Frame=GFrameCounter;Last=Here;
+            Focus=FMath::Lerp(H->Coords.ToUE(S.X,Y,S.Z),Mid,.32)+FVector(0,0,82);
+            Rotation=FRotator(-61,Heading,0);
+            Length=FMath::Clamp(FMath::Max(Span.R,Span.G)*2.06f,635.f,1250.f);
+            return true;
+        }
+    };
 }
 
 void ACrbPawn::Present(const FVector& Eye, const FRotator& View, int32 ViewMode, ACrbHost* Host, const FTransform& Bob)
@@ -162,7 +242,48 @@ void ACrbPawn::PresentOrbit(const FVector& Pivot, const FRotator& View, float Di
 	// copied Java block data.
 	SetActorLocation(Pivot);
 	const FVector Right = FRotator(0, View.Yaw + 90.f, 0).Vector();
-	const FVector Loc = Pivot - View.Vector() * Distance + Right * FMath::Min(45.f, Distance * 0.15f);
+	if(ACrbHost* H=GetHost(); H && H->IsEldenCombatActive() && H->GetState().EC.bOn){
+        static FRoomView Room;
+        FVector Focus;FRotator Rotation;
+        if(Room.Update(H,View.Yaw,Focus,Rotation,CameraDistance)){
+            Camera->SetWorldLocationAndRotation(Focus-Rotation.Vector()*CameraDistance,Rotation);
+            return;
+        }
+        // Keep both the boom and the wall fallback in the player's sagittal plane.
+        const FVector Aim=View.Vector();
+        const double Ease=FMath::SmoothStep(45.,340.,double(Distance))*
+            (1.-FMath::SmoothStep(43.,79.,double(FMath::Abs(View.Pitch))));
+        const double Since=FPlatformTime::Seconds()-H->ECDamageTime;
+        const double Pulse=Since>=0 && Since<.23 ? FMath::Sin(Since*PI/.23)*(1.-Since/.23) : 0.;
+        const FVector Offset=-Aim*(Distance-13.*Pulse*Ease)+View.Quaternion().GetAxisZ()*(102.*Ease);
+        auto ClearArm=[&](const FVector& Arm){
+            const FVector Ray=Arm.GetSafeNormal();
+            const double Length=Arm.Size();
+            for(double D=10.;D<=Length+10.;D+=10.){
+                double X,Y,Z;
+                H->Coords.ToMC(Pivot+Ray*D,X,Y,Z);
+                const auto* M=H->World.Model(H->World.StateAt(FIntVector(FMath::FloorToInt(X),FMath::FloorToInt(Y),FMath::FloorToInt(Z))));
+                if(M && (M->bOpaqueCube || M->State.Contains(TEXT("glass")) ||
+                    (M->State.Contains(TEXT("_door[")) && M->State.Contains(TEXT("open=false")))))
+                    return Ray*FMath::Max(0.,D-26.);
+            }
+            return Arm;
+        };
+        FVector Arm=ClearArm(Offset);
+        // If the rear wall collapses the boom, slide above the shoulder.
+        // Trace the alternative as well so a ceiling or corner can veto it.
+        const double Tight=(1.-FMath::SmoothStep(82.,180.,Arm.Size()))*
+            (1.-FMath::SmoothStep(36.,74.,double(FMath::Abs(View.Pitch))));
+        if(Tight>0.){
+            const FVector Lift=ClearArm(Arm+(FVector::UpVector*FMath::Lerp(146.,94.,FMath::SmoothStep(0.,80.,Arm.Size())))*Tight);
+            if(Lift.SizeSquared()>Arm.SizeSquared())Arm=Lift;
+        }
+        const FVector Eye=Pivot+Arm;
+        CameraDistance=Arm.Size();
+        Camera->SetWorldLocationAndRotation(Eye,(Pivot+Aim*FMath::Lerp(215.,42.,Tight)-Eye).Rotation());
+        return;
+    }
+    const FVector Loc = Pivot - View.Vector() * Distance + Right * FMath::Min(45.f, Distance * 0.15f);
 	CameraDistance = Distance;
 	Camera->SetWorldLocationAndRotation(Loc, View);
 }

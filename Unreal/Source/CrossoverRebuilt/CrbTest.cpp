@@ -1,5 +1,13 @@
 #include "CrbTest.h"
+#include "Engine/Texture2D.h"
+#include "TextureResource.h"
+#include "CrbDeathOptions.h"
 #include "CrbHost.h"
+#include "CrbSigils.h"
+#include "CrbRitualFx.h"
+#include "CrbGates.h"
+#include "CrbFall.h"
+#include "ProceduralMeshComponent.h"
 #include "CrbPawn.h"
 #include "CrbHUD.h"
 #include "CrbMenus.h"
@@ -242,7 +250,23 @@ void FCrbTest::Build()
 		if (T > 280.f) Fail(FString::Printf(TEXT("connect timeout: state=%d avatar=%d meshed=%d atlas=%d status=%s"), Host->GetState().bValid, Host->Avatar.FramesReceived, Host->World.NumMeshed(), Host->Textures.Get(TEXT("minecraft:textures/atlas/blocks.png")) != nullptr, *Host->StatusLine));
 		return T > 280.f;
 	}, 300);
-	AddCommand(TEXT("world.info"), nullptr, [this](bool bOk, const FCrbResult* R)
+	if (Suite == TEXT("debugworld"))
+    {
+        Add(TEXT("inspect debug grid"), [this]{ Host->LookYaw = -40; Host->LookPitch = -22; }, [this](float T)
+        {
+            if (T < 12.f) return false;
+            Check(Host->IsSpectator(), TEXT("Debug world spectator mode"));
+            Check(Host->World.NumModels() > 100 && Host->World.NumMeshed() > 20, FString::Printf(TEXT("%d block models and %d meshed sections"), Host->World.NumModels(), Host->World.NumMeshed()));
+            Check(Host->Textures.RejectedCount() == 0 && Host->FramesRejected == 0, TEXT("No rejected textures or protocol frames"));
+            Check(Host->Textures.Get(Host->GetState().PlayerSkin) != nullptr, TEXT("Current player skin loaded"));
+            Shot(TEXT("debug-grid"));
+            return true;
+        }, 35);
+        Wait(1);
+        Add(TEXT("finish"), [this] { Finish(); }, [](float) { return true; }, 2);
+        return;
+    }
+    AddCommand(TEXT("world.info"), nullptr, [this](bool bOk, const FCrbResult* R)
 	{
 		bool bFlat = false, bDisp = false;
 		if (R && R->Json.IsValid()) { R->Json->TryGetBoolField(TEXT("superflat"), bFlat); R->Json->TryGetBoolField(TEXT("disposable"), bDisp); }
@@ -251,7 +275,550 @@ void FCrbTest::Build()
 	AddCommand(TEXT("fixture.off"), nullptr, [](bool, const FCrbResult*) {});
 	TSharedPtr<FJsonObject> Noon = MakeShared<FJsonObject>(); Noon->SetNumberField(TEXT("time"), 6000);
 	AddCommand(TEXT("time.set"), Noon, [](bool, const FCrbResult*) {});
-	if (Suite == TEXT("zombies"))
+    #include "CrbRitualTest.inl"
+    if(Suite==TEXT("worldmenu")){
+        auto A=MakeShared<FJsonObject>();A->SetStringField(TEXT("id"),TEXT("fire"));
+        AddCommand(TEXT("fixture.toggle"),A,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Fire display fixture"));});
+        Add(TEXT("inspect fire"),[this]{Host->ViewMode=0;Host->LookYaw=0;Host->LookPitch=-9;},[this](float T){
+            if(T<5)return false;
+            for(int X:{-3,-2,2,3}){
+                const auto* Model=Host->World.Model(Host->World.StateAt(FIntVector(X,-60,6)));
+                const bool Camp=FMath::Abs(X)==3;
+                Check(Model && Model->State.Contains(TEXT("fire")) && (Model->Quads.Num()>0)==Camp,
+                    FString::Printf(TEXT("Flame replaced and support preserved at x=%d"),X));
+            }
+            Shot(TEXT("fire-display"));return true;
+        },14);
+        AddCommand(TEXT("fixture.off"),nullptr,[](bool,const FCrbResult*){});
+        AddKey(EKeys::Escape,TEXT("Esc"));
+        Wait(.6f);
+        AddClickRow(TEXT("pause:title"),TEXT("Main Menu"));
+        Add(TEXT("enter selected save"),[]{},[this](float T){
+            if(T<1.5f)return false;
+            Check(Host->GetState().SaveId==TEXT("CRB-Menu-Test") && !Host->bPauseOpen && Host->World.NumMeshed()>=20,
+                TEXT("Returned to title, selected test world and reopened game input"));
+            Check(!Host->FramesRejected,TEXT("No rejected bridge frames"));
+            Shot(TEXT("selected-save"));return true;
+        },15);
+        Wait(1);
+        Add(TEXT("finish"),[this]{Finish();},[](float){return true;},2);
+        return;
+    }
+    if(Suite==TEXT("survivalui")){
+        auto A=MakeShared<FJsonObject>();A->SetStringField(TEXT("id"),TEXT("all"));
+        AddCommand(TEXT("fixture.toggle"),A,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Survival fixture"));});
+        Add(TEXT("hud"),[this]{Host->ViewMode=0;},[this](float T){
+            if(T<6)return false;
+            Shot(TEXT("survival"));return true;
+        },14);
+        AddKey(EKeys::Nine,TEXT("Nine"));
+        Add(TEXT("slot9"),[]{},[this](float T){
+            if(T<1.f)return false;
+            auto* HUD=Cast<ACrbHUD>(Host->GetWorld()->GetFirstPlayerController()->GetHUD());
+            Check(HUD&&HUD->Drawn.Selected==8,TEXT("Selected slot 9"));
+            Shot(TEXT("slot9"));return true;
+        },5);
+        AddKey(EKeys::One,TEXT("One"));
+        Add(TEXT("slot1"),[]{},[this](float T){
+            if(T<1.f)return false;
+            auto* HUD=Cast<ACrbHUD>(Host->GetWorld()->GetFirstPlayerController()->GetHUD());
+            Check(HUD&&HUD->Drawn.Selected==0,TEXT("Selected slot 1"));
+            Shot(TEXT("slot1"));return true;
+        },5);
+        AddKey(EKeys::E,TEXT("E"));
+        struct FPortraitProbe { FTextureResource* First=nullptr;int32 Frames=0,Gaps=0; };
+        auto Probe=MakeShared<FPortraitProbe>();
+        auto Sample=[this,Probe]{
+            auto* Texture=Host->Textures.Get(TEXT("crb:inventory_player"));
+            auto* Resource=Texture?Texture->GetResource():nullptr;
+            if(!Probe->First)Probe->First=Resource;
+            ++Probe->Frames;
+            if(!Resource||Resource!=Probe->First||!Resource->SamplerStateRHI.IsValid())++Probe->Gaps;
+        };
+        Add(TEXT("gear"),[] {},[this,Sample,Probe](float T){
+            auto* HUD=Cast<ACrbHUD>(Host->GetWorld()->GetFirstPlayerController()->GetHUD());
+            if(!HUD||T<.8f)return false;
+            Sample();
+            FVector2D P;
+            if(Cross(1.f)){
+                Check(HUD->Drawn.bInventory,TEXT("Survival inventory"));
+                for(int i=0;i<46;i++)Check(HUD->InventorySlotCenter(i,P)&&HUD->InventorySlotAt(P)==i,FString::Printf(TEXT("Target %d"),i));
+                Shot(TEXT("equipment"));
+            }
+            if(Cross(2.f)&&HUD->InventorySlotCenter(5,P))Host->InventoryClickAt(P,0);
+            if(Cross(3.f)){
+                const auto& Slots=Host->GetState().Slots;
+                Check(Slots.IsValidIndex(41)&&Slots[41].Id.Contains(TEXT("helmet")),TEXT("Lift helmet"));
+                Shot(TEXT("carried"));
+            }
+            if(Cross(4.f)&&HUD->InventorySlotCenter(5,P))Host->InventoryClickAt(P,0);
+            if(T<5.f)return false;
+            const auto& Slots=Host->GetState().Slots;
+            Check(Slots.IsValidIndex(41)&&Slots[13].Id.Contains(TEXT("helmet"))&&Slots[41].Id.IsEmpty(),TEXT("Equip helmet"));
+            return true;
+        },10);
+        Add(TEXT("offhand"),[] {},[this,Sample,Probe](float T){
+            auto* HUD=Cast<ACrbHUD>(Host->GetWorld()->GetFirstPlayerController()->GetHUD());
+            if(!HUD)return false;
+            Sample();
+            FVector2D P;
+            if(Cross(.5f)&&HUD->InventorySlotCenter(45,P))Host->InventoryClickAt(P,0);
+            const auto& Slots=Host->GetState().Slots;
+            if(Cross(1.4f)){
+                Check(Slots.IsValidIndex(41)&&Slots[41].Id.Contains(TEXT("shield"))&&Slots[9].Id.IsEmpty(),TEXT("Lift shield"));
+                Shot(TEXT("shield_off"));
+            }
+            if(Cross(2.3f)&&HUD->InventorySlotCenter(45,P))Host->InventoryClickAt(P,0);
+            if(T<3.4f)return false;
+            Check(Slots.IsValidIndex(41)&&Slots[9].Id.Contains(TEXT("shield"))&&Slots[41].Id.IsEmpty(),TEXT("Equip shield"));
+            Check(Probe->Frames>10&&Probe->Gaps==0,FString::Printf(TEXT("Inventory portrait %d frames, %d missing or rebound"),Probe->Frames,Probe->Gaps));
+            Shot(TEXT("shield_on"));
+            return true;
+        },7);
+        AddKey(EKeys::E,TEXT("E"));
+        AddCommand(TEXT("fixture.toggle"),A,[](bool,const FCrbResult*){});
+        Add(TEXT("finish"),[this]{Finish();},[](float){return true;},2);return;
+    }
+    if(Suite==TEXT("art")||Suite==TEXT("art2")||Suite==TEXT("art3")){
+        auto A=MakeShared<FJsonObject>();A->SetStringField(TEXT("id"),Suite==TEXT("art3")?TEXT("gallery3"):Suite==TEXT("art2")?TEXT("gallery2"):TEXT("gallery"));
+        AddCommand(TEXT("fixture.toggle"),A,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Gallery built"));});
+        auto View=[this](int Index, bool Row){
+            auto T=MakeShared<FJsonObject>();
+            T->SetNumberField(TEXT("x"),Row?.5:7.67-3*(Index%5));
+            T->SetNumberField(TEXT("y"),-60.);
+            T->SetNumberField(TEXT("z"),3.5+5*(Index/5)-(Row?4.15:1.86));
+            T->SetNumberField(TEXT("yaw"),Row?0.:32.2);T->SetNumberField(TEXT("pitch"),Row?6.:27.);
+            AddCommand(TEXT("test.tp"),T,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Position"));});
+            FString Name=(Row?FString(TEXT("row")):FString(TEXT("block")))+FString::Printf(TEXT("%02d"),Index+1);
+            float Hold=Row?(Index==0?11.f:1.85f):1.35f;
+            Add(Name,[this,Row]{Host->LookYaw=Row?0.f:32.2f;Host->LookPitch=Row?-6.f:-27.f;},[this,Name,Hold,Index](float Elapsed){
+                if(Elapsed<Hold)return false;
+                Check(Host->World.StateAt(FIntVector(6-3*(Index%5),-59,3+5*(Index/5)))>0 && !Host->FramesRejected,Name);Shot(Name);return true;
+            },Hold+12);
+        };
+        for(int i=0;i<50;i++){
+            if(i%5==0)View(i,true);
+            View(i,false);
+        }
+        if(Suite!=TEXT("art")){
+            Add(TEXT("finish"),[this]{Finish();},[](float){return true;},2);return;
+        }
+        View(0,false);
+        Add(TEXT("mine grass"),[this]{AimAt(6.5,-58.5,3.5);},[this](float T){
+            if(Cross(.6f))Host->PrimaryPressed(true);
+            if(Cross(1.02f))Shot(TEXT("fracture"));
+            if(Host->World.StateAt(FIntVector(6,-59,3))==0 || T>6.f){
+                Host->PrimaryPressed(false);
+                Check(T<=6.f,TEXT("Grass broken"));Shot(TEXT("fragments"));return true;
+            }
+            return false;
+        },10);
+        Add(TEXT("finish"),[this]{Finish();},[](float){return true;},2);return;
+    }
+    if(Suite==TEXT("gates")){
+        auto StartPool=MakeShared<FJsonObject>();
+        StartPool->SetStringField(TEXT("id"),TEXT("water"));
+        AddCommand(TEXT("fixture.toggle"),StartPool,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Portal test ground"));});
+        auto Demo=[this](int Stage){
+            auto A=MakeShared<FJsonObject>();A->SetNumberField(TEXT("stage"),Stage);
+            AddCommand(TEXT("gate.demo"),A,[this,Stage](bool Ok,const FCrbResult*){Check(Ok,FString::Printf(TEXT("Gate stage %d"),Stage));});
+        };
+        auto Capture=[this](int Kind,float After,const TCHAR* Name,float Pitch){
+            FString Label(Name);
+            Add(Label,[this,Pitch,Label]{
+                Host->ClimateTest=1;Host->LookYaw=0;Host->LookPitch=Pitch;
+                FCrbGates::For(Host).TestCameraOffset=Label.EndsWith(TEXT("-drift"))?77.f:0.f;
+            },[this,Label,Kind,After](float T){
+                if(T<After)return false;
+                bool Found=FCrbGates::For(Host).Has(Kind);
+                if(!Found && T<3.)return false;
+                if(Label==TEXT("cosmos") || Label==TEXT("nether")){
+                    bool Live=false;
+                    for(auto& Pair:FCrbGates::For(Host).Active)
+                        if(Pair.Value.Kind==Kind && Pair.Value.RealmVisible)Live=true;
+                    if(!Live && T<85.f)return false;
+                    Check(Live,Label+TEXT(" destination voxel snapshot visible"));
+                }
+                Check(Found,Label);
+                if(Kind>=4 && Kind<=5 && Found){
+                    for(const auto& Pair:FCrbGates::For(Host).Active){
+                        const auto& E=Pair.Value;
+                        if(E.Kind!=Kind || !E.Mesh.IsValid())continue;
+                        const auto* Section=E.Mesh->GetProcMeshSection(0);
+                        Check(Section && Section->ProcVertexBuffer.Num()>=1025 && Section->SectionLocalBox.GetSize().GetMin()>25.,
+                            TEXT("Eye has three-dimensional geometry"));
+                        break;
+                    }
+                }
+                if(Label==TEXT("cosmos")){
+                    int Seated=0;
+                    for(const auto& Pair:FCrbGates::For(Host).Active){
+                        const auto& E=Pair.Value;
+                        if(E.Kind==4 && E.Age>1. && FMath::Abs(E.Anchor.Y-FMath::FloorToDouble(E.Anchor.Y)-14.5/16.)<.001) ++Seated;
+                    }
+                    Check(Seated==12,TEXT("All twelve eyes seated at socket height"));
+                }
+                Shot(Label);return true;
+            },92);
+        };
+        Demo(0);Wait(3.);
+        Demo(1);Capture(1,.62f,TEXT("ignite"),0);Capture(1,1.65f,TEXT("nether"),0);Capture(1,1.94f,TEXT("nether-drift"),0);
+        Capture(1,.71f,TEXT("nether-return"),0);
+        // Simulate the bridge dimension acknowledgement in the disposable fixture.
+        auto PassageShot=[this](int Kind,const TCHAR* Label){
+            FString Name(Label);
+            Add(Name,[this,Kind]{
+                auto& Gates=FCrbGates::For(Host);
+                auto Before=Host->GetState();
+                Before.Slots.SetNum(14);Before.Selected=0;
+                Before.Slots[0].Id=TEXT("minecraft:gold_ingot");
+                const auto Gold=FCrbGates::Equipment(Before);
+                Before.Slots[12].Id=TEXT("minecraft:diamond_chestplate");
+                Check(FCrbGates::Equipment(Before).B>Gold.B,TEXT("Armor affects gate hue"));
+                for(const auto& Pair:Gates.Active)if(Pair.Value.Kind==Kind){
+                    const auto& A=Pair.Value.Anchor;Before.X=A.X;Before.Y=A.Y;Before.Z=A.Z;
+                    auto After=Before;
+                    After.Dimension=Kind==3?TEXT("minecraft:the_end"):TEXT("minecraft:the_nether");
+                    Gates.Cross(Before,After);break;
+                }
+            },[this,Kind,Name](float T){
+                if(T<.58f)return false;
+                auto& G=FCrbGates::For(Host);
+                Check(G.Route==Kind && G.Passage.IsValid() && G.TravelTime<2.24,TEXT("Portal passage active"));
+                Shot(Name+TEXT("-entry"));return true;
+            },5);
+            auto Timed=[this,Name](double Target,FString Suffix){
+                Add(Name+Suffix,[]{},[this,Name,Target,Suffix](float){
+                    auto& G=FCrbGates::For(Host);
+                    if(G.TravelTime<Target)return false;
+                    Check(G.TravelTime<Target+.4,TEXT("Travel shot timing"));
+                    Shot(Name+Suffix);return true;
+                },6);
+            };
+            Timed(2.08,TEXT(""));
+            Timed(3.22,TEXT("-fall"));
+            Timed(4.83,TEXT("-exit"));
+            Wait(1.26);
+        };
+        PassageShot(1,TEXT("cinder"));
+        Demo(2);Capture(5,.48f,TEXT("throweye"),9);Wait(.9);
+        Demo(3);Capture(4,.43f,TEXT("socket"),-29);Capture(3,.71f,TEXT("arcs"),-24);
+        Capture(3,.35f,TEXT("crown"),-17);Capture(3,2.4f,TEXT("cosmos"),-25);Capture(3,1.f,TEXT("end-drift"),-25);Capture(3,.7f,TEXT("end-return"),-25);Wait(.6);PassageShot(3,TEXT("eclipse"));
+        Demo(4);Capture(6,1.2f,TEXT("crystal"),-7);Capture(6,1.f,TEXT("crystal-spin"),-7);
+        Demo(5);
+        Add(TEXT("crystal removed"),[]{},[this](float T){
+            if(T<.45)return false;
+            Check(!FCrbGates::For(Host).Has(6),TEXT("Crystal removed with entity"));return true;
+        },3);
+        AddCommand(TEXT("fixture.off"),nullptr,[](bool,const FCrbResult*){});
+        for(int Camera=0;Camera<3;Camera++){
+            Add(TEXT("change view"),[this,Camera]{Host->ViewMode=Camera;},[](float T){return T>.5;},3);
+            AddCommand(TEXT("test.fall"),nullptr,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Hard hit"));});
+            Add(TEXT("falling"),[]{},[this,Camera](float T){
+                if(T<.63)return false;
+                auto& Rig=FCrbFall::For(Host);
+                Check(Rig.Active && Rig.Skin.IsValid() && !Rig.Split,TEXT("Articulated fall"));
+                Shot(FString::Printf(TEXT("fall%d"),Camera));return true;
+            },4);
+            Add(TEXT("rising"),[]{},[this,Camera](float T){
+                if(T<1.)return false;
+                Shot(FString::Printf(TEXT("rise%d"),Camera));return true;
+            },4);
+            Wait(1.45);
+        }
+        AddCommand(TEXT("player.kill"),nullptr,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Death requested in disposable world"));});
+        Add(TEXT("death"),[]{},[this](float T){
+            if(T<1.1 || !Host->bDeathOpen)return false;
+            Check(Host->GetState().bDead,TEXT("Death screen follows server"));Shot(TEXT("embers"));return true;
+        },8);
+        AddClickRow(TEXT("death:respawn"),TEXT("Respawn"));
+        Add(TEXT("return"),[]{},[this](float T){
+            if(T<.55 || Host->bDeathOpen || Host->GetState().bDead)return false;
+            Check(Host->GetState().Health>0,TEXT("Respawn confirmed"));Shot(TEXT("rebirth"));return true;
+        },8);
+        Wait(4.5);
+        auto Blast=MakeShared<FJsonObject>();Blast->SetBoolField(TEXT("blast"),true);
+        AddCommand(TEXT("test.fall"),Blast,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Blast event"));});
+        Add(TEXT("separation"),[]{},[this](float T){
+            if(T<.85 || !Host->bDeathOpen)return false;
+            auto& Rig=FCrbFall::For(Host);
+            Check(Rig.Active && Rig.Split && FVector::Distance(Rig.Part[2].P,Rig.Part[3].P)>90.,TEXT("Explosion parts separate"));
+            Shot(TEXT("separation"));return true;
+        },6);
+        AddClickRow(TEXT("death:respawn"),TEXT("Second respawn"));
+        Wait(4.5);
+        Add(TEXT("open death settings"),[this]{ Host->ToggleModMenu(); },[this](float T){return T>.4 && Host->bModMenuOpen;},3);
+        AddClickRow(TEXT("mod:death"),TEXT("Disable death animations"));
+        Add(TEXT("close death settings"),[this]{ Host->CloseMenus(); },[](float T){return T>.4;},3);
+        AddCommand(TEXT("player.kill"),nullptr,[](bool,const FCrbResult*){});
+        Add(TEXT("classic death"),[]{},[this](float T){
+            if(T<.7 || !Host->bDeathOpen)return false;
+            Check(!CrbDeathOptions::Enabled() && !FCrbFall::For(Host).Active,TEXT("Death menu without ragdoll"));
+            Shot(TEXT("classic"));return true;
+        },6);
+        AddClickRow(TEXT("death:respawn"),TEXT("Classic respawn"));
+        Add(TEXT("classic return"),[]{},[this](float T){
+            if(T<.7 || Host->bDeathOpen || Host->GetState().bDead)return false;
+            Check(!FCrbFall::For(Host).Active && Host->GetState().Health>0,TEXT("Classic respawn without recovery animation"));
+            CrbDeathOptions::Toggle();return true;
+        },6);
+        Wait(2);Add(TEXT("finish"),[this]{Host->ViewMode=0;Finish();},[](float){return true;},2);return;
+    }
+	if (Suite == TEXT("water") || Suite==TEXT("climate"))
+    {
+        if(Suite==TEXT("climate")){
+            auto SafeMode=MakeShared<FJsonObject>();
+            SafeMode->SetStringField(TEXT("mode"),TEXT("creative"));
+            AddCommand(TEXT("gamemode.set"),SafeMode,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Isolate weather test from hostile mobs"));});
+        }
+        TSharedPtr<FJsonObject> Args=MakeShared<FJsonObject>();
+        Args->SetStringField(TEXT("id"),TEXT("water"));
+        AddCommand(TEXT("fixture.toggle"),Args,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Water basin ready"));});
+        Add(TEXT("pool"),[this]{Host->LookYaw=0;Host->LookPitch=-23;},[this](float T){
+            if(T<6) return false;
+            Check(Host->World.GetMaterials().IsValidIndex(2) && Host->World.GetMaterials()[2]!=nullptr,TEXT("Water material loaded"));
+            Check(Host->World.WaterQuads()>=110,TEXT("Surface exported by Java"));
+            Check(Host->World.Flow.count()>0,TEXT("Voxel water domain populated"));
+            if(Suite==TEXT("climate")){
+                Check(Host->CloudMid && Host->CloudBounds && Host->CloudBase>Host->GetState().Y,TEXT("World cloud volume and dimension height"));
+                Metrics->SetNumberField(TEXT("cloudBase"),Host->CloudBase);
+                Metrics->SetNumberField(TEXT("groundColumns"),Host->ExposedGround.Num());
+            }
+            double Drift=0;
+            for(const auto& Body:Host->World.WaterBodies){
+                if(FMath::Abs(Body.x1-Body.x0-1.375)<.001)
+                    Drift=FMath::Sqrt(FMath::Square(.5*(Body.x0+Body.x1)+2.5)+FMath::Square(.5*(Body.z0+Body.z1)-4.5));
+            }
+            Metrics->SetNumberField(TEXT("boatDriftMeters"),Drift);
+            Check(Drift>.025 && Drift<9.,TEXT("Unsteered boat moves in the pool"));
+            Shot(TEXT("shore")); return true;
+        },10);
+        if(Suite==TEXT("water")){
+            AddCommand(TEXT("float.prepare"),nullptr,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Prepare drop and buoyancy samples"));});
+            Wait(.75);
+            AddKey(EKeys::Q,TEXT("Drop one"));
+            Wait(.65);
+            Add(TEXT("drop one"),[]{},[this](float T){
+                auto& S=Host->GetState();
+                if(T<2 && (!S.Slots.IsValidIndex(S.Selected)||S.Slots[S.Selected].Count!=2))return false;
+                Check(S.Slots.IsValidIndex(S.Selected)&&S.Slots[S.Selected].Count==2,TEXT("Q removed one item from three"));
+                return true;
+            },4);
+            auto Stack=MakeShared<FJsonObject>();
+            Stack->SetBoolField(TEXT("stack"),true);
+            AddCommand(TEXT("item.drop"),Stack,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Drop remaining stack"));});
+            Wait(2.);
+            AddCommand(TEXT("float.inspect"),nullptr,[this](bool Ok,const FCrbResult* Result){
+                Check(Ok && Result && Result->Message.Contains(TEXT("settled")),TEXT("Wood floats, iron sinks, stack removed and water loads received"));
+                Shot(TEXT("items"));
+            });
+        }
+        if(Suite==TEXT("climate")){
+            AddKey(EKeys::Escape,TEXT("Esc"));
+            Wait(.6);
+            AddClickRow(TEXT("pause:graphics"),TEXT("Graphics"));
+            Add(TEXT("graphics controls"),[]{},[this](float T){
+                if(T<.6)return false;
+                auto Keys=CrbMenus::RowKeys();
+                Check(Keys.Contains(TEXT("EnhancedLighting")) && Keys.Contains(TEXT("ScreenReflections")),TEXT("Graphics controls visible"));
+                Shot(TEXT("graphics"));return true;
+            },4);
+            Wait(.6);
+            AddClickRow(TEXT("graphics:back"),TEXT("Graphics"));
+            Wait(.4);
+            AddClickRow(TEXT("pause:back"),TEXT("Pause"));
+        }
+        if(Suite==TEXT("climate"))for(int Hour:{11800,17900,6000}){
+            auto Clock=MakeShared<FJsonObject>();
+            Clock->SetNumberField(TEXT("time"),Hour);
+            AddCommand(TEXT("time.set"),Clock,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Lighting clock applied"));});
+            Add(TEXT("light pass"),[this]{Host->ClimateTest=1;Host->LookPitch=-11;Host->LookYaw=0;},[this,Hour](float T){
+                if(T<2.)return false;
+                Shot(FString::Printf(TEXT("light%d"),Hour));return true;
+            },6);
+            if(Hour==11800){
+                Add(TEXT("sunset bank"),[this]{Host->LookYaw=90;Host->LookPitch=14;},[this](float T){
+                    if(T<1.6)return false;
+                    Shot(TEXT("sunsetbank"));return true;
+                },4);
+            }
+            if(Hour==17900) for(int Frame=0;Frame<2;Frame++){
+                Add(TEXT("aurora"),[this]{Host->LookPitch=23;Host->LookYaw=0;},[this,Frame](float T){
+                    if(T<2.5)return false;
+                    Shot(Frame?TEXT("aurora2"):TEXT("aurora1"));return true;
+                },6);
+            }
+        }
+        if(Suite==TEXT("climate")) for(int Mode=1;Mode<=11;Mode++){
+            Add(TEXT("weather"),[this,Mode]{Host->ClimateTest=Mode;Host->LookPitch=Mode==8?26:Mode==1?36:Mode==11||Mode==4||Mode==10?-22:12;},[this,Mode](float T){
+                if(T<(Mode==4||Mode==10?5.:1.3)) return false;
+                Check(Host->WeatherMode==Mode,TEXT("Weather override active"));
+                Shot(FString::Printf(TEXT("climate%d"),Mode));return true;
+            },6);
+        }
+        if(Suite==TEXT("climate")){
+            for(int Grade=0;Grade<=5;Grade++)for(int Stage=0;Stage<3;Stage++){
+                Add(TEXT("tornado"),[this,Grade,Stage]{
+                    Host->ClimateTest=8;Host->GradeTest=Grade+Stage*6;
+                    Host->LookPitch=36;Host->LookYaw=0;
+                },[this,Grade,Stage](float T){
+                    if(T<1.)return false;
+                    bool Shape=Stage==0?Host->Funnel<.01f:Stage==1?(Host->Funnel>.35f && Host->Funnel<.65f):Host->Funnel>.99f;
+                    Check(Host->StormGrade==Grade && Shape && Host->PeakWind>32,TEXT("EF lifecycle stage and gust preset"));
+                    Shot(FString::Printf(TEXT("ef%d%s"),Grade,Stage==0?TEXT("_cloud"):Stage==1?TEXT("_lowering"):TEXT("")));return true;
+                },6);
+            }
+            Add(TEXT("deep drift"),[this]{
+                Host->GradeTest=-1;Host->ClimateTest=4;Host->SnowTest=1;
+                Host->LookPitch=-35;Host->LookYaw=95;
+                for(int X=-8;X<=8;X++)for(int Z=-8;Z<=1;Z++)
+                    Host->Deposits.FindOrAdd(FIntPoint(X,Z)).Snow=.56;
+            },[this](float T){
+                if(T<2.)return false;
+                Check(Host->LastSnowContact>.24,TEXT("Packed snow contacts player"));
+                Check(Host->ExposedGround.Num()>1024,TEXT("Terrain streamed beyond former 25 metre square"));
+                Shot(TEXT("drift"));return true;
+            },8);
+            AddCommand(TEXT("snow.inspect"),nullptr,[this](bool Ok,const FCrbResult* Result){
+                Check(Ok && Result && Result->Message.Contains(TEXT("resisting")),TEXT("Server applied transient movement penalty"));
+            });
+            for(int Type:{1,2,4,3}){
+                Add(TEXT("winter surfaces"),[this,Type]{
+                    Host->LookYaw=72; Host->LookPitch=-26;Host->GradeTest=-1;
+                    Host->Deposits.Reset();Host->SnowTest=Type;Host->ClimateTest=Type==4?7:4;
+                },[this,Type](float T){
+                    if(T<5.)return false;
+                    double Snow=0,Water=0,Ice=0;
+                    for(const auto& Pair:Host->Deposits){
+                        Snow+=Pair.Value.Snow;Water+=Pair.Value.Water;Ice+=Pair.Value.Ice;
+                    }
+                    Check(Type==1?Snow>0 && Ice==0:Type==2?Water>0 && Snow>0:Type==3?Ice>0 && Snow>0:Ice>0 && Snow==0,TEXT("Winter surface phase"));
+                    Shot(FString::Printf(TEXT("winter%d"),Type));return true;
+                },9);
+            }
+            Add(TEXT("thaw"),[this]{Host->SnowTest=0;Host->GradeTest=-1;Host->ClimateTest=1;Host->LookYaw=0;Host->LookPitch=-23;},[this](float T){
+                if(T<6)return false;
+                double Residual=0;
+                for(const auto& Pair:Host->Deposits)Residual+=Pair.Value.Ice;
+                if(Residual>=.01 && T<14)return false;
+                Metrics->SetNumberField(TEXT("remainingIce"),Residual);
+                Check(Host->SnowPeak>.003 && Host->RainPeak>.005,TEXT("Snow and rainfall accumulated"));
+                double MaxSnow=0;
+                for(auto& Entry:Host->ExposedGround)if(auto* Amount=Host->Deposits.Find(Entry.Key)) MaxSnow=FMath::Max(MaxSnow,Amount->Snow);
+                double Ice=0;
+                for(auto& Pair:Host->Deposits) Ice+=Pair.Value.Ice;
+                Check(MaxSnow<Host->SnowPeak && Ice<.01,TEXT("Warm weather thawed frozen surface"));
+                Shot(TEXT("thaw"));return true;
+            },17);
+        }
+        if(Suite==TEXT("climate")){
+            AddCommand(TEXT("player.reset"),nullptr,[this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Reset for wading"));});
+        }
+        Wait(1);
+        Add(TEXT("wade"),[this]{Host->SetMove(1,0);Host->LookPitch=-44;},[this](float T){
+            if(Cross(1.55f)) Shot(TEXT("wading"));
+            if(T<3.0f) return false;
+            Host->SetMove(0,0);
+            auto& Sim=Host->World.Waves;
+            Metrics->SetNumberField(TEXT("hitboxOverlaps"),Sim.interactions);
+            Metrics->SetNumberField(TEXT("peakWaveMetres"),Sim.peak);
+            Metrics->SetNumberField(TEXT("maxDisplacedM3"),Sim.maxVolume);
+            Metrics->SetNumberField(TEXT("waterQuads"),Host->World.WaterQuads());
+            Check(Sim.interactions>0 && Sim.maxVolume>0,TEXT("Minecraft hitbox entered water"));
+            Check(Sim.peak>0.001 && Sim.peak<=0.1201,TEXT("Bounded physical wave response"));
+            Check(Host->FramesRejected==0 && Host->Avatar.Rejected==0,TEXT("No rejected frames or poses"));
+            return true;
+        },8);
+        if(Suite==TEXT("climate")){
+            auto Probe=MakeShared<FJsonObject>();
+            Probe->SetNumberField(TEXT("mode"),10);
+            Probe->SetNumberField(TEXT("rain"),1);
+            Probe->SetNumberField(TEXT("x"),1);
+            Probe->SetNumberField(TEXT("z"),2);
+            Probe->SetBoolField(TEXT("damage"),true);
+            Probe->SetBoolField(TEXT("testOnly"),true);
+            AddCommand(TEXT("climate.apply"),Probe,[this](bool Ok,const FCrbResult* R){
+                Check(Ok && R && R->Message.StartsWith(TEXT("weather edits ")) && !R->Message.EndsWith(TEXT(" 0")),TEXT("Runoff reached a bank in the disposable basin"));
+            });
+            Wait(2);
+            Add(TEXT("flood"),[this]{Host->LookPitch=-12;},[this](float T){if(T<.7)return false;Shot(TEXT("runoff"));return true;},4);
+            auto Fly=MakeShared<FJsonObject>();
+            Fly->SetStringField(TEXT("mode"),TEXT("spectator"));
+            AddCommand(TEXT("gamemode.set"),Fly,[](bool,const FCrbResult*){});
+            for(int Height:{208,247,270}){
+                auto Position=MakeShared<FJsonObject>();
+                Position->SetNumberField(TEXT("x"),.5);
+                Position->SetNumberField(TEXT("y"),Height);
+                Position->SetNumberField(TEXT("z"),.5);
+                AddCommand(TEXT("test.tp"),Position,[](bool,const FCrbResult*){});
+                Add(TEXT("cloud crossing"),[this,Height]{Host->ClimateTest=2;Host->LookPitch=Height==270?-16:0;Host->LookYaw=0;},[this,Height](float T){
+                    if(T<2.2)return false;
+                    Check(FMath::Abs(Host->GetState().Y-Height)<2,TEXT("Cloud altitude reached"));
+                    Shot(FString::Printf(TEXT("vapor%d"),Height));return true;
+                },5);
+            }
+            AddCommand(TEXT("player.reset"),nullptr,[](bool,const FCrbResult*){});
+        }
+        Wait(1);
+        AddCommand(TEXT("fixture.off"),nullptr,[](bool,const FCrbResult*){});
+        if(Suite==TEXT("climate")){
+            auto Restore=MakeShared<FJsonObject>();
+            Restore->SetStringField(TEXT("mode"),TEXT("survival"));
+            AddCommand(TEXT("gamemode.set"),Restore,[](bool,const FCrbResult*){});
+        }
+        Add(TEXT("finish"),[this]{Finish();},[](float){return true;},2);
+        return;
+    }
+    if (Suite == TEXT("motion"))
+    {
+        TSharedPtr<FJsonObject> Args=MakeShared<FJsonObject>();
+        Args->SetStringField(TEXT("id"), TEXT("motion"));
+        AddCommand(TEXT("fixture.toggle"), Args, [this](bool Ok,const FCrbResult*){Check(Ok,TEXT("Motion fixture ready"));});
+        Add(TEXT("settle"), [this]{Host->LookYaw=-90; Host->LookPitch=-12;}, [](float T){return T>6;}, 10);
+        Add(TEXT("pass two pigs"), [this]{Host->SetMove(0,1);},
+            [this, Samples=0, Worst=0.0, StartZ=Host->GetState().Z](float T) mutable
+        {
+            if (Samples==0) StartZ=Host->GetState().Z;
+            auto* Mesh=Host->Avatar.GetEntities();
+            if (Mesh && Host->Avatar.EntityVertexCount>0)
+            {
+                int32 Seen=0;
+                double MaxDrift=0;
+                for(int32 I=0; I<Mesh->GetNumSections(); ++I)
+                {
+                    if (!Host->Avatar.EntityTextures.IsValidIndex(I) || !Host->Avatar.EntityTextures[I].Contains(TEXT("pig"))) continue;
+                    FProcMeshSection* Sec=Mesh->GetProcMeshSection(I);
+                    if(!Sec) continue;
+                    for(const auto& V: Sec->ProcVertexBuffer)
+                    {
+                        const double Z=Mesh->GetComponentTransform().TransformPosition(FVector(V.Position)).X/100.0+Host->Coords.AZ;
+                        MaxDrift=FMath::Max(MaxDrift,FMath::Min(FMath::Abs(Z-0.5),FMath::Abs(Z-6.5)));
+                        Seen|=(Z<3.5?1:2);
+                    }
+                }
+                if (Seen==3) {++Samples; Worst=FMath::Max(Worst,MaxDrift);}
+            }
+            if(Cross(0.80f)) Shot(TEXT("moving-past-water"));
+            if(T<1.65f) return false;
+            Host->SetMove(0,0);
+            const double Travel=Host->GetState().Z-StartZ;
+            Metrics->SetNumberField(TEXT("travelZ"),Travel);
+            Metrics->SetNumberField(TEXT("maxPigVertexOffset"),Worst);
+            Metrics->SetNumberField(TEXT("samples"),Samples);
+            Metrics->SetNumberField(TEXT("waterQuads"),Host->World.WaterQuads());
+            Check(Travel>3.5 && Samples>=10, TEXT("Camera crossed both entities' distance ordering"));
+            Check(Samples>=10 && Worst<0.8, TEXT("No vertices stretched between the two pigs"));
+            Check(Host->World.WaterQuads()>0, TEXT("Client water surface received"));
+            Check(!Host->FramesRejected && !Host->Avatar.Rejected,TEXT("No rejected frames or poses"));
+            return true;
+        }, 8);
+        Add(TEXT("view water"), [this]{Host->LookYaw=-130; Host->LookPitch=-20;}, [this](float T){if(T<2) return false; Shot(TEXT("water")); return true;}, 6);
+        Wait(1);
+        AddCommand(TEXT("fixture.off"),nullptr,[](bool,const FCrbResult*){});
+        Add(TEXT("finish"),[this]{Finish();},[](float){return true;},2);
+        return;
+    }
+    if (Suite == TEXT("zombies"))
 	{
 		BuildGlass();
 		BuildZombies();
@@ -259,7 +826,34 @@ void FCrbTest::Build()
 		Add(TEXT("finish"), [this] { Finish(); }, [](float) { return true; }, 2);
 		return;
 	}
-	if (Suite == TEXT("boot"))
+	if (Suite == TEXT("base"))
+    {
+        Add(TEXT("inventory preview"), [this] { Host->ToggleInventory(); }, [this](float T)
+        {
+            if (T < 2.f) return false;
+            Check(Host->bInventoryOpen && Host->Textures.Get(Host->GetState().PlayerSkin) != nullptr, TEXT("Inventory opened with current player texture"));
+            Shot(TEXT("inventory-preview")); return true;
+        }, 8);
+        Wait(1);
+        Add(TEXT("close inventory"), [this] { Host->ToggleInventory(); }, [](float T){return T > 0.5f;}, 5);
+        TSharedPtr<FJsonObject> Shapes = MakeShared<FJsonObject>();
+        Shapes->SetStringField(TEXT("id"), TEXT("shapes"));
+        AddCommand(TEXT("fixture.toggle"), Shapes, [this](bool Ok,const FCrbResult*){ Check(Ok,TEXT("Block test scene created")); });
+        Add(TEXT("grass and block textures"), [this]{Host->LookYaw = -90; Host->LookPitch = -14;}, [this](float T)
+        {
+            if (T < 5.f) return false;
+            Shot(TEXT("grass-and-blocks"));
+            Check(Host->Textures.Get(TEXT("minecraft:textures/atlas/chest.png")) != nullptr, TEXT("Chest atlas exported and loaded"));
+            Check(Host->Textures.RejectedCount() == 0 && Host->FramesRejected == 0, TEXT("No rejected textures or frames"));
+            return true;
+        }, 15);
+        Wait(1);
+        AddCommand(TEXT("fixture.off"), nullptr, [](bool, const FCrbResult*) {});
+        BuildGlass();
+        Add(TEXT("finish"), [this] { Finish(); }, [](float) { return true; }, 2);
+        return;
+    }
+    if (Suite == TEXT("boot"))
 	{
 		// quick load check: the packaged game reaches a meshed, lit world with the player state live
 		Add(TEXT("boot world"), [this] { Host->ViewMode = 0; Host->LookYaw = 20; Host->LookPitch = -12; }, [this](float T)
@@ -272,7 +866,7 @@ void FCrbTest::Build()
 		Add(TEXT("finish"), [this] { Finish(); }, [](float) { return true; }, 2);
 		return;
 	}
-	if (Suite == TEXT("ec") || Suite == TEXT("ecring"))
+	if (Suite == TEXT("woodland") || Suite == TEXT("ecwork") || Suite == TEXT("ec") || Suite == TEXT("ecring"))
 	{
 		ECRing = Suite == TEXT("ecring");
 		BuildEC();
@@ -1030,8 +1624,8 @@ void FCrbTest::Finish()
 	R->SetBoolField(TEXT("passed"), Failures.Num() == 0 && Checks.Num() > 0);
 	R->SetStringField(TEXT("suite"), Suite);
 	R->SetStringField(TEXT("hostBuild"), Host->BuildId);
-	R->SetStringField(TEXT("unreal"), TEXT("4.27"));
-	R->SetStringField(TEXT("worldGenerator"), TEXT("superflat"));
+	R->SetStringField(TEXT("unreal"), TEXT("5.9"));
+	R->SetStringField(TEXT("worldGenerator"), Suite == TEXT("debugworld") ? TEXT("debug") : TEXT("superflat"));
 	R->SetNumberField(TEXT("seconds"), FPlatformTime::Seconds() - StartTime);
 	TArray<TSharedPtr<FJsonValue>> C, F, S;
 	for (const FString& X : Checks) C.Add(MakeShared<FJsonValueString>(X));
@@ -1054,7 +1648,7 @@ void FCrbTest::Finish()
 		UE_LOG(LogCrb, Display, TEXT("TEST quitting through the pause menu"));
 		Host->TogglePause();
 		TWeakObjectPtr<ACrbHost> WeakHost = Host;
-		FTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakHost](float)
+		FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([WeakHost](float)
 		{
 			if (WeakHost.IsValid() && !CrbMenus::ClickRow(TEXT("pause:quit"))) WeakHost->QuitGame();
 			return false;

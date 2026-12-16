@@ -1,5 +1,7 @@
 // Copied, read-only view of nearby Minecraft chunk sections. Java owns all block state; this class only meshes it.
 #pragma once
+#include "CrbWaterSim.h"
+#include "CrbVoxelFlow.h"
 #include "CoreMinimal.h"
 #include "Async/Future.h"
 #include "UObject/GCObject.h"
@@ -17,13 +19,17 @@ struct FCrbQuad
 	FColor Tint;         // resolved Java block-color tint (white when untinted)
 	int8 Cull = -1;      // Direction index of the neighbour that hides this face, -1 = never culled
 	int8 Face = 1;       // facing direction (0 down,1 up,2 north,3 south,4 west,5 east)
-	uint8 Shade = 1;     // Java "shade" flag
+	bool bCellTint = false;
+    uint8 Shade = 1;     // Java "shade" flag
 };
 
 struct FCrbModel
 {
 	int32 Id = 0;
-	FString State;
+	bool bWaterOnly = false;
+    bool bCullSame = false;
+    bool bOptimum = false;
+    FString State;
 	uint8 Layer = 0;      // 0 solid, 1 cutout, 2 translucent
 	bool bOpaqueCube = false; // occludes neighbour faces (Java: solid render + full cube)
 	uint8 Emission = 0;
@@ -33,6 +39,16 @@ struct FCrbModel
 
 using FCrbModelPtr = TSharedPtr<const FCrbModel, ESPMode::ThreadSafe>;
 
+struct FCrbWaterPatch
+{
+    TArray<FVector> Base, V, N;
+    TArray<int32> I;
+    TArray<FVector2D> Meta;
+    TArray<FLinearColor> C;
+    TArray<FLinearColor> StaticColor;
+    bool bActive=false;
+};
+
 struct FCrbSection
 {
 	FIntVector Pos;          // section coordinates
@@ -40,11 +56,16 @@ struct FCrbSection
 	bool bEmpty = true;
 	TArray<int32> Palette;   // Java block-state ids
 	TArray<uint16> Indices;  // 4096 palette indices, (y*16+z)*16+x
-	TArray<uint8> Light;     // 4096 entries, sky<<4 | block
+	FCrbWaterPatch Patch;
+    bool bCapturedWater = false;
+    TArray<uint8> Water;
+    TArray<FColor> CellTints;
+    TArray<uint8> Light;     // 4096 entries, sky<<4 | block
 	UProceduralMeshComponent* Mesh = nullptr;
 	int32 MeshedRevision = -1;
 	int32 MeshedModelVersion = -1;
 	bool bDirty = true;
+    uint64 Building = 0;
 	int32 Triangles = 0;
 };
 
@@ -52,7 +73,11 @@ struct FCrbMeshOut
 {
 	FIntVector Pos; int32 Revision = 0; int32 ModelVersion = 0;
 	TArray<FVector> V[2]; TArray<int32> I[2]; TArray<FVector> N[2]; TArray<FVector2D> UV0[2]; TArray<FVector2D> UV1[2]; TArray<FVector2D> UV2[2]; TArray<FLinearColor> C[2];
-	int32 Missing = 0;
+	FCrbWaterPatch Patch;
+    // Packed off-thread so the game thread only publishes the final buffers.
+    TSharedPtr<struct FProcMeshSection,ESPMode::ThreadSafe> Packed[2];
+    uint64 Ticket = 0;
+    int32 Missing = 0;
 };
 
 class FCrbWorld : public FGCObject
@@ -71,6 +96,11 @@ public:
 	bool OnSection(const TSharedPtr<class FJsonObject>& J, const TArray<uint8>& Bin, FString& Error);
 	void OnWindow(const TSharedPtr<class FJsonObject>& J);
 	void Tick(const FCrbCoords& Coords);
+    CrbWater::Surface Waves;
+    CrbWater::FlowGrid Flow;
+    TArray<CrbWater::Box> WaterBodies;
+    void UpdateWater(double X,double Y,double Z,double Delta);
+    double WaterTime=0;
 	void SetAtlas(class UTexture* Atlas, class UTexture* Lightmap);
 	void SetLightingParams(float VanillaWeight, float SunWeight, bool bLightingEnabled);
 
@@ -84,6 +114,7 @@ public:
 
 	int32 NumSections() const { return Sections.Num(); }
 	int32 NumMeshed() const;
+    int32 WaterQuads() const { int32 N=0; for (const auto& Section : Sections) N+=Section.Value.Water.Num()/20; return N; }
 	int32 NumModels() const { return Models.Num(); }
 	int32 TotalTriangles() const;
 	int32 MissingModelRefs() const { return LastMissing; }
@@ -104,6 +135,7 @@ private:
 	int32 ModelVersion = 0;
 	FIntVector WindowCenter = FIntVector::ZeroValue; int32 WindowR = 4; int32 WindowRY = 3; bool bHasWindow = false;
 	TArray<TFuture<FCrbMeshOut>> Jobs;
-	int32 LastMissing = 0;
+	uint64 NextTicket = 0;
+    int32 LastMissing = 0;
 	FVector LastAnchorMc = FVector::ZeroVector;
 };

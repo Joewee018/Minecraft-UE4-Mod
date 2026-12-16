@@ -1,70 +1,82 @@
-# Crossover-Rebuilt
+# Crossover Rebuilt
 
-An unofficial hybrid modding project that pairs a Java/Fabric Bridge with an Unreal Engine 4.27 presentation layer.
+**Woodland · Unreal Engine 5.9 · Minecraft Java 1.20.1 · Fabric · Windows**
 
-## Read this before downloading
+Minecraft runs the world. Unreal draws it. Walk through a woodland stream, enter a cottage in third person, or watch a spell settle onto the helmet you're wearing. The same local Minecraft session keeps track of blocks, equipment, combat and saves.
 
-This GitHub repository is a **source-code project, not a ready-to-play game or installer**.
+![Enchanting table in the Woodland development build](Docs/Gallery/ritual-menu.jpg)
 
-It includes the Java/Fabric Bridge source for Minecraft world logic, the Unreal Engine C++ host source and project settings, build scripts, the baseline host map, and 10 baseline Unreal materials.
+[Build from source](#build-from-source) · [World selection](Docs/Frontier.md) · [Combat controls](Docs/Combat.md) · [Enchanting guide](Docs/Enchanting.md) · [Bridge protocol](Docs/PROTOCOL.md)
 
-It does **not** include a packaged Windows game, a compiled Bridge jar, Minecraft game files, character meshes/skins/animations, map archives, or generated build output. As a result, downloading this repository alone will not let you play the game. You need the developer tools listed below and any required assets must be sourced or created with permission from their owners.
+> **Development build.** This repository contains source and selected project assets. It does not include a playable Windows package, Minecraft, the Unreal installation, third-party texture packs, personal worlds or a complete set of character assets. The screenshots show the local build. A fresh clone may require additional authorized content to match it.
 
-The project does not include Mojang/Microsoft code or assets, or other proprietary game content. Fabric Loom resolves mapped Minecraft build dependencies; users do not need to manually decompile Minecraft.
+## Inside Woodland
 
-## Architecture
+| The stream | Inside the cottage |
+| --- | --- |
+| ![Waterfall and stream](Docs/Gallery/G02_stream.jpg) | ![Third-person room cutaway](Docs/Gallery/G08_room.jpg) |
 
-- `Bridge/` contains the Fabric mod source. Java owns world state, physics, combat, and AI.
-- `Unreal/Source/` contains the UE4 C++ host. Unreal handles rendering, input, HUD, menus, characters, and camera presentation.
-- `Unreal/Scripts/` contains editor-side asset/build scripts. The baseline host map and project materials are included; character/game-property assets are excluded.
-- `Tools/` contains local build and test scripts.
+- **[Woodland](Docs/Woodland.md)** brings together irregular tree stands, a stream, a furnished house and an interior camera. Switch to first person to see the room at eye level.
+- **[Fire](Docs/Fire.md)** grows from nearby ignitions and leaves smoke behind. Minecraft decides which blocks burn and when they disappear.
+- **[Block library](Docs/BlockLibrary.md)** covers three collections, 01–50, 201–250 and 301–350. The guide explains how to inspect them in a disposable test world.
+- **[World selection and streaming](Docs/Frontier.md)** cover loading, returning to the title and switching saves. Unreal prepares section geometry on workers and limits how many finished sections reach the game thread per tick.
 
-## How to install / build from source
+## Enchanting and Black Magic
 
-This is a **developer setup guide**, not a one-click player install. The repository does not contain a ready-to-run game package or all Unreal content assets. You do not need to manually decompile Minecraft or feed the project to an AI coder: Fabric Loom resolves the mapped Minecraft and Fabric dependencies during the Bridge build. You do need the required local tools and authorized game content.
+| Sword binding | Worn helmet |
+| --- | --- |
+| ![Sword floating during an enchantment](Docs/Gallery/receipt.jpg) | ![Silver seal on an equipped helmet](Docs/Gallery/worn-glow.jpg) |
 
-### Requirements
+Build around **15 valid bookshelves** and keep the intervening spaces clear. Place an item and lapis in the table, or double-click equipped armor on the portrait to enchant it in place. Hover over a clue to preview it. A successful purchase starts the animation.
 
-- Windows and Git.
-- Unreal Engine 4.27 with its C++ build tools.
-- Java Development Kit (JDK) 17.
-- An internet connection so Gradle can download build dependencies.
-- Minecraft 1.20.1 and Fabric-compatible dependencies for local development. These are not included in this repository.
-- Blender 3.6 only if you want to regenerate the optional character rigs and animation clips.
+The sword lifts and turns, an axe binds on the second swing, and digging tools tilt toward the player for inspection. Blender supplies the motion curves. Unreal draws the seal, moving highlights, smoke and material-colored flare beneath the frame. Motion and flash can be reduced separately.
 
-### Build it locally
+The [enchanting guide](Docs/Enchanting.md) covers the discovery sequence, the sorcerer's training and the ring slot. The server checks eligibility and payment. Preview animations never spend levels or lapis.
 
-1. Clone this repository:
+## Portals
+
+| Nether gateway | End transition |
+| --- | --- |
+| ![Flame and embers around a Nether portal](Docs/Gallery/nether.jpg) | ![Dark center and swirling light in the End transition](Docs/Gallery/eclipse.jpg) |
+
+Portal previews sample block data from the destination dimension. The [gateway shader](Unreal/Scripts/Gate.ush) and passage effect handle different stages of the crossing. The automated portal test exercises the transition trigger and destination data. A complete player transfer still needs a separate playtest.
+
+## Combat and inventory
+
+Press **M** to enable the optional combat mode. Use **F5** or **V** to switch between chase and first person. See the [control map](Docs/Combat.md) for timed defenses, movement and equipment handling. The [survival HUD](Docs/SurvivalUI.md) includes the hotbar, equipment portrait and stack actions.
+
+## Build from source
+
+The repository retains its original UE4 URL. The current host targets **UE 5.9**. Older status and version notes document earlier builds.
+
+1. Install Git, JDK 17, Unreal Engine 5.9 with Windows C++ build tools, and the Windows SDK. Use an authorized Minecraft Java installation. Fabric Loom resolves development dependencies on the first build.
+2. Clone the project and set `$UE` and `$env:JAVA_HOME` in [Tools/Common.ps1](Tools/Common.ps1) to your installation paths.
 
    ```powershell
    git clone https://github.com/Joewee018/Minecraft-UE4-Mod.git
    cd Minecraft-UE4-Mod
    ```
 
-2. Open `Tools/Common.ps1` and update `$env:JAVA_HOME` and `$UE` to the JDK 17 and Unreal Engine 4.27 folders on your computer. The checked-in values point to the original developer's machine.
-
-3. Build the Java/Fabric Bridge:
+3. Build the bridge and package the Unreal host.
 
    ```powershell
    .\Tools\BuildBridge.ps1
-   ```
-
-4. Build and package the Unreal host:
-
-   ```powershell
    .\Tools\BuildUnreal.ps1
    ```
 
-   The generated package is written under `Package\`. Builds may require locally sourced Unreal content that is intentionally excluded from this public repository.
+4. Close any running development sessions before launching. [Play-Woodland.cmd](Play-Woodland.cmd) starts the host from `PackageVolume\Windows` and the local Fabric client. Wait for both to connect before choosing a world. Back up valued saves before experimenting.
 
-5. For development testing, run the available test suite on a disposable superflat world. For example:
+### Development and verification
 
-   ```powershell
-   .\Tools\TestUnreal.ps1 -Suite boot
-   ```
+| Area | Entry point |
+| --- | --- |
+| Minecraft world state, item transactions and AI | [Fabric bridge](Bridge/src/) |
+| Cameras, HUD, rendering and live tests | [Unreal C++ host](Unreal/Source/CrossoverRebuilt/) |
+| Material generation and shaders | [Unreal scripts](Unreal/Scripts/) |
+| Regenerate the included enchanting curves | [Blender bake script](Tools/BakeConsecration.py) |
 
-The build scripts do not install Minecraft or grant a game license. This repository is source code and project configuration; it is not currently a verified, mod-free base download or an end-user installer.
+The December 16 enchanting pass completed **34 live checks** and **9 Java tests** locally. The live run checked payment, worn armor, portrait and book updates, discovery and ring state. Individual tool poses and audio still need manual review. Use an isolated development copy and disposable worlds for tests.
 
 ## Rights and use
 
-No license is granted to third-party code, game assets, trademarks, or other intellectual property referenced by this project. Do not upload or redistribute content you do not have permission to share. See `Docs/` for project-specific notes.
+This is an unofficial project, unaffiliated with Mojang, Microsoft or Epic Games. Third-party names and assets belong to their respective owners. No license to redistribute third-party content is granted here.

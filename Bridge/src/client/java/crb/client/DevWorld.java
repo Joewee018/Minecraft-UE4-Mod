@@ -36,13 +36,28 @@ public final class DevWorld {
     public static void maybeCreate(Minecraft mc) {
         if (requested || !Boolean.getBoolean("crb.devWorld") || mc.level != null) return;
         requested = true;
-        mc.tell(() -> create(mc));
+        mc.tell(() -> {
+            String resume=System.getenv("CRB_RESUME_SAVE");
+            if(resume!=null && !resume.isBlank()){
+                if(resume.matches("crb-(superflat|debug)-[0-9]{8}-[0-9]{6}") &&
+                        Files.isRegularFile(mc.getLevelSource().getBaseDir().resolve(resume).resolve("level.dat"))){
+                    mc.createWorldOpenFlows().doLoadLevel(new net.minecraft.client.gui.screens.TitleScreen(),resume,false,false);
+                } else LOG.error("Missing requested save, leaving existing worlds intact");
+                return;
+            }
+            boolean woodland="1".equals(System.getenv("CRB_WOODLAND"));
+            if(woodland && Files.isDirectory(mc.getLevelSource().getBaseDir().resolve(crb.Woodland.NAME))){
+                mc.createWorldOpenFlows().doLoadLevel(new net.minecraft.client.gui.screens.TitleScreen(),crb.Woodland.NAME,false,false);
+                return;
+            }
+            create(mc,woodland);
+        });
     }
 
     /** Map menu "Superflat": a fresh disposable superflat world now (the caller already left the current world). */
-    public static void createNow(Minecraft mc) { requested = true; create(mc); }
+    public static void createNow(Minecraft mc) { requested = true; create(mc,false); }
 
-    private static void create(Minecraft mc) {
+    private static void create(Minecraft mc,boolean woodland) {
         Path saves = mc.getLevelSource().getBaseDir();
         // Safety: only the project's own development run directory is cleaned.
         if (!saves.toAbsolutePath().normalize().toString().replace('\\', '/').contains("/Work/mc/")) {
@@ -51,14 +66,15 @@ public final class DevWorld {
         }
         String type = "superflat";
         try { Path f = mc.gameDirectory.toPath().resolve("crb-world-type.txt"); if (Files.exists(f)) type = Files.readString(f).trim().toLowerCase(Locale.ROOT); } catch (IOException ignored) { }
-        final boolean debug = type.equals("debug");
-        try (Stream<Path> s = Files.list(saves)) {
+        final boolean debug = !woodland && type.equals("debug");
+        if(!woodland)try (Stream<Path> s = Files.list(saves)) {
             s.filter(p -> { String n = p.getFileName().toString(); return n.startsWith(ServerOps.TEST_WORLD_PREFIX) || n.startsWith(DEBUG_WORLD_PREFIX); }).forEach(DevWorld::deleteTree);
         } catch (IOException ignored) { }
-        String name = (debug ? DEBUG_WORLD_PREFIX : ServerOps.TEST_WORLD_PREFIX) + "-" + new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
+        crb.Woodland.requested=woodland;
+        String name = woodland?crb.Woodland.NAME:(debug ? DEBUG_WORLD_PREFIX : ServerOps.TEST_WORLD_PREFIX) + "-" + new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
         GameRules rules = new GameRules();
         rules.getRule(GameRules.RULE_DOMOBSPAWNING).set(false, null);
-        rules.getRule(GameRules.RULE_DAYLIGHT).set(false, null);
+        rules.getRule(GameRules.RULE_DAYLIGHT).set(woodland, null);
         rules.getRule(GameRules.RULE_WEATHER_CYCLE).set(false, null);
         // Vanilla Debug Mode puts the player in spectator; the superflat test world is survival.
         LevelSettings settings = new LevelSettings(name, debug ? GameType.SPECTATOR : GameType.SURVIVAL, false, Difficulty.EASY, true, rules, WorldDataConfiguration.DEFAULT);
@@ -66,6 +82,15 @@ public final class DevWorld {
         LOG.info("Creating disposable {} world {}", debug ? "debug-mode" : "superflat test", name);
         mc.createWorldOpenFlows().createFreshLevel(name, settings, options,
             access -> access.registryOrThrow(Registries.WORLD_PRESET).getHolderOrThrow(debug ? WorldPresets.DEBUG : WorldPresets.FLAT).value().createWorldDimensions());
+    }
+
+    // Player-created saves must never share the disposable test prefix.
+    static void startAdventure(Minecraft mc, boolean creative) {
+        String name="Vale-"+new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
+        var settings=new LevelSettings(name,creative?GameType.CREATIVE:GameType.SURVIVAL,
+            false,Difficulty.NORMAL,creative,new GameRules(),WorldDataConfiguration.DEFAULT);
+        mc.createWorldOpenFlows().createFreshLevel(name,settings,new WorldOptions(new java.util.Random().nextLong(),true,false),
+            access -> access.registryOrThrow(Registries.WORLD_PRESET).getHolderOrThrow(WorldPresets.NORMAL).value().createWorldDimensions());
     }
 
     private static void deleteTree(Path root) {

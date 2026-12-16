@@ -3,6 +3,6 @@
   "minVersion": "0.8",
   "package": "crb.mixin",
   "compatibilityLevel": "JAVA_17",
-  "mixins": [ "LevelDestroyMixin", "AbstractArrowMixin", "PlayerFallDamageMixin", "PlayerC64DamageMixin", "PlayerECDamageMixin" ],
+  "mixins": [ "EnchantmentAccess", "RitualReceipt", "LeafCollision", "ZombieWindup", "CrawlPose", "LevelDestroyMixin", "AbstractArrowMixin", "PlayerFallDamageMixin", "PlayerC64DamageMixin", "PlayerECDamageMixin" ],
   "injectors": { "defaultRequire": 1 }
 }

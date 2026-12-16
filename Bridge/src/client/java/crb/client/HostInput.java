@@ -20,6 +20,48 @@ public final class HostInput {
     private static volatile boolean attackHeld;
     private long lastAttackPresses = -1, lastUsePresses = -1, lastSwapPresses = -1, lastDropPresses = -1;
     private boolean holding;
+    private boolean usingTarget, mining;
+    private long lastLight=-1, combatLight;
+    private int miningSlot=-1, useSlot=-1;
+
+    private boolean vanillaPrimary(Minecraft mc,LocalPlayer player) {
+        var item=player.getMainHandItem().getItem();
+        if(item instanceof net.minecraft.world.item.SwordItem || item instanceof net.minecraft.world.item.TridentItem)return false;
+        return !(item instanceof net.minecraft.world.item.AxeItem && mc.hitResult instanceof net.minecraft.world.phys.EntityHitResult);
+    }
+    // Decide once per physical press. Never turn a chest click into a guard
+    // just because the crosshair moved while the button was held.
+    private boolean useTarget(Minecraft mc,LocalPlayer player){
+        var stack=player.getMainHandItem();
+        if(stack.isEdible() || stack.getItem() instanceof net.minecraft.world.item.BlockItem ||
+            switch(stack.getUseAnimation()){case BOW,CROSSBOW,DRINK,EAT,SPYGLASS,TOOT_HORN -> true; default -> false;})return true;
+        if(mc.hitResult instanceof net.minecraft.world.phys.EntityHitResult entity){
+            var target=entity.getEntity();
+            return target instanceof net.minecraft.world.entity.vehicle.Boat
+                || target instanceof net.minecraft.world.entity.vehicle.AbstractMinecart
+                || target instanceof net.minecraft.world.entity.npc.AbstractVillager
+                || target instanceof net.minecraft.world.entity.animal.Animal
+                || target instanceof net.minecraft.world.entity.decoration.ItemFrame
+                || target instanceof net.minecraft.world.entity.decoration.ArmorStand;
+        }
+        if(mc.level==null || !(mc.hitResult instanceof net.minecraft.world.phys.BlockHitResult hit)
+                || hit.getType()!=net.minecraft.world.phys.HitResult.Type.BLOCK)return false;
+        var pos=hit.getBlockPos();
+        var state=mc.level.getBlockState(pos);
+        var b=state.getBlock();
+        return state.getMenuProvider(mc.level,pos)!=null
+            || b instanceof net.minecraft.world.level.block.DoorBlock
+            || b instanceof net.minecraft.world.level.block.TrapDoorBlock
+            || b instanceof net.minecraft.world.level.block.FenceGateBlock
+            || b instanceof net.minecraft.world.level.block.ButtonBlock
+            || b instanceof net.minecraft.world.level.block.LeverBlock
+            || b instanceof net.minecraft.world.level.block.BedBlock
+            || b instanceof net.minecraft.world.level.block.RepeaterBlock
+            || b instanceof net.minecraft.world.level.block.ComparatorBlock
+            || b instanceof net.minecraft.world.level.block.BellBlock
+            || b instanceof net.minecraft.world.level.block.AbstractChestBlock
+            || b instanceof net.minecraft.world.level.block.CraftingTableBlock;
+    }
     public long appliedSeq, appliedCount, staleReleases;
     public double lastAgeMs;
     public String applyThread = "";
@@ -37,7 +79,7 @@ public final class HostInput {
     public static boolean overrideContinueAttack(boolean vanilla) {
         if (!active) return vanilla;
         Minecraft mc = Minecraft.getInstance();
-        return attackHeld && mc.screen == null && !c64Driving && !ecDriving;
+        return attackHeld && mc.screen == null && !c64Driving;
     }
 
     public void apply(Minecraft mc, Endpoint endpoint) {
@@ -71,9 +113,16 @@ public final class HostInput {
         o.keyDown.setDown(!sm64Driving && fwd < -0.3f);
         o.keyLeft.setDown(!sm64Driving && strafe < -0.3f);
         o.keyRight.setDown(!sm64Driving && strafe > 0.3f);
-        o.keyJump.setDown(!sm64Driving && b(j, "jump"));
+        boolean canSprint=Parkour.update(player,!sm64Driving && b(j,"parkour"),
+            !sm64Driving && mc.getSingleplayerServer()!=null && b(j,"prone"),
+            b(j,"sprint"),b(j,"jump"),fwd,camYaw,j.has("ec"));
+        o.keyJump.setDown(!sm64Driving && !crb.Crawl.active(player) && b(j, "jump"));
         o.keyShift.setDown(!sm64Driving && b(j, "sneak"));
-        o.keySprint.setDown(!sm64Driving && b(j, "sprint"));
+        o.keySprint.setDown(!sm64Driving && canSprint && b(j, "sprint"));
+        if (j.has("slot")) {
+            int slot = j.get("slot").getAsInt();
+            if (slot >= 0 && slot < 9) player.getInventory().selected = slot;
+        }
         boolean attack = b(j, "attack"), use = b(j, "use");
         // Craft 64: the attack button fires the Doom weapon (server-side rules), so vanilla attack / mining stays up.
         JsonObject c64 = j.has("c64") && j.get("c64").isJsonObject() ? j.getAsJsonObject("c64") : null;
@@ -88,17 +137,37 @@ public final class HostInput {
             attack = false;
         }
         // Minecraft x Elden Combat: attack / guard / parry / dodge / lock-on counters go to the server-side combat rules;
-        // the vanilla attack and use keys stay up while the mod is on (and are untouched when it is off).
+        // Interact through vanilla for a targeted use, otherwise guard.
         JsonObject ec = j.has("ec") && j.get("ec").isJsonObject() ? j.getAsJsonObject("ec") : null;
+        long useSeq=j.has("usePresses") ? j.get("usePresses").getAsLong() : lastUsePresses;
+        boolean edge=lastUsePresses>=0 && useSeq>lastUsePresses;
+        if(ec==null || !use && !edge)usingTarget=false;
+        else if(edge){usingTarget=useTarget(mc,player);useSlot=player.getInventory().selected;}
+        else if(useSlot!=player.getInventory().selected)usingTarget=false;
+        // Filter the combat counter before dispatch, even for taps shorter than a game tick.
+        if(ec!=null){
+            long light=ec.get("light").getAsLong();
+            if(lastLight>=0 && light>lastLight){
+                mining=vanillaPrimary(mc,player);
+                miningSlot=player.getInventory().selected;
+                if(mining)KeyMapping.click(KeyBindingHelper.getBoundKeyOf(o.keyAttack));
+                else combatLight+=light-lastLight;
+            } else if(!attack || miningSlot!=player.getInventory().selected)mining=false;
+            lastLight=light;
+        } else {mining=false;lastLight=-1;}
         boolean wasEc = ecDriving;
         ecDriving = ec != null;
         if (ec != null || wasEc) {
             final JsonObject in2 = ec == null ? null : ec.deepCopy();
+            if(in2!=null){
+                in2.addProperty("light",combatLight);
+                if(usingTarget || use && useSlot!=player.getInventory().selected)in2.addProperty("block",false);
+            }
             if (in2 != null) { in2.addProperty("fwd", fwd); in2.addProperty("strafe", strafe); in2.addProperty("yaw", camYaw); }
             final java.util.UUID id = player.getUUID();
             net.minecraft.client.server.IntegratedServer srv = mc.getSingleplayerServer();
             if (srv != null) srv.execute(() -> crb.ec.EldenCombat.INSTANCE.input(id, in2));
-            if (ec != null) { attack = false; use = false; }
+            if (ec != null) { attack &= mining; use &= usingTarget; }
         }
         o.keyAttack.setDown(attack);
         o.keyUse.setDown(use);
@@ -106,18 +175,15 @@ public final class HostInput {
         // Monotonic press counters: edges are never lost when frames coalesce.
         if (!c64Driving && !ecDriving) lastAttackPresses = clicks(o.keyAttack, j, "attackPresses", lastAttackPresses);
         else if (j.has("attackPresses")) lastAttackPresses = j.get("attackPresses").getAsLong();
-        if (!ecDriving) lastUsePresses = clicks(o.keyUse, j, "usePresses", lastUsePresses);
+        if (!ecDriving || usingTarget) lastUsePresses = clicks(o.keyUse, j, "usePresses", lastUsePresses);
         else if (j.has("usePresses")) lastUsePresses = j.get("usePresses").getAsLong();
         lastSwapPresses = clicks(o.keySwapOffhand, j, "swapPresses", lastSwapPresses);
         lastDropPresses = clicks(o.keyDrop, j, "dropPresses", lastDropPresses);
-        if (j.has("slot")) {
-            int slot = j.get("slot").getAsInt();
-            if (slot >= 0 && slot < 9) player.getInventory().selected = slot;
-        }
         if (j.has("yaw") && j.has("pitch")) {
             float yaw = j.get("yaw").getAsFloat(), pitch = Mth.clamp(j.get("pitch").getAsFloat(), -90f, 90f);
             if (Float.isFinite(yaw) && Float.isFinite(pitch)) {
-                if (!sm64Driving) { player.setYRot(yaw); player.setYHeadRot(yaw); } // SM64: Java owns the facing
+                if (!sm64Driving) { player.setYRot(yaw); player.setYHeadRot(yaw);
+                    if(ecDriving && Math.abs(strafe)<.05f && fwd>.1f)player.setYBodyRot(yaw); } // SM64: Java owns the facing
                 player.setXRot(pitch);
                 appliedYaw = yaw; appliedPitch = pitch;
             }
@@ -141,10 +207,13 @@ public final class HostInput {
     }
 
     public void release(Options o) {
+        Parkour.clear();
         for (KeyMapping k : new KeyMapping[] { o.keyUp, o.keyDown, o.keyLeft, o.keyRight, o.keyJump, o.keyShift, o.keySprint, o.keyAttack, o.keyUse })
             k.setDown(false);
         attackHeld = false;
         sm64Driving = false;
+        usingTarget = mining = false;
+        lastLight=-1;
         holding = false;
         active = false;
     }

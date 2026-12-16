@@ -6,6 +6,7 @@
 #include "CrbConnection.h"
 #include "CrbTextures.h"
 #include "CrbWorld.h"
+#include "CrbVapor.h"
 #include "CrbAvatar.h"
 #include "CrbTest.h"
 #include "CrbPlayerAvatar.h"
@@ -75,7 +76,7 @@ struct FCrbC64State
 // Minecraft x Elden Combat (Java crb.ec.EldenCombat, exported as "ec"): the server's combat frames and resources.
 struct FCrbECState
 {
-	bool bOn = false, bShield = false, bIFrames = false, bParry = false, bInfinite = false, bHitboxes = false;
+	bool bOn = false, bShield = false, bIFrames = false, bParry = false, bInfinite = false, bHitboxes = false; int8 Reaction = 0; // positive windup ticks, negative counter ticks
 	FString Act = TEXT("IDLE"), Weapon, Item, Event, ItemKey, ItemPx, Style;
 	int32 T = 0, Len = 0, W = 0, A = 0, Combo = 0, Attacks = 0, Hits = 0, Dodges = 0, MobsTracked = 0, Dummies = 0;
 	float Charge = 0, Stamina = 0, MaxStamina = 100, Poise = 0, MaxPoise = 1, Hp = 0, MaxHp = 20, LastDamage = 0;
@@ -112,12 +113,13 @@ struct FCrbState
 	FCrbPPState PP;                  // Physics & Portal mod
 	FCrbECState EC;                  // Minecraft x Elden Combat
 	TArray<FCrbShatterEvent> Shatter; int64 ShatterTotal = 0; // projectile-broken glass (last 2 s)
-	FString MapCurrent, MapLoading, MapStatus, MapWorld; int32 MapProgress = 0; // Maps menu (crb.client.Maps)
+	FString MapCurrent, MapLoading, MapStatus, MapWorld, SaveId; int32 MapProgress = 0; // Maps menu (crb.client.Maps)
 	bool bAxeActive = false; int32 AxePhase = 0; double AxeX = 0, AxeY = 0, AxeZ = 0; float AxeSpin = 0, AxeYaw = 0, AxeTravelled = 0; int32 AxeHits = 0;
 	float Health = 20, MaxHealth = 20, Absorb = 0; int32 Armor = 0, Food = 20; float Saturation = 5;
 	int32 XpLevel = 0; float XpProgress = 0; int32 Selected = 0;
 	TArray<FCrbSlot> Slots; // 0-8 hotbar, 9 offhand, 10-13 armor, 14-40 inventory
-	FString Screen, Fixture, GameMode, Dimension;
+	FString Screen, Fixture, GameMode, Dimension, PlayerSkin;
+    bool bSlimSkin = false;
 	int64 Tick = 0, DayTime = 0; float SkyDarken = 0, SunAngle = 0, Rain = 0; int32 EyeSky = 15, EyeBlock = 0;
 	bool bHasHit = false; FIntVector Hit; int32 HitFace = 0; int32 HitState = 0;
 	TArray<FVector> HitEdges; // pairs of block-local Minecraft points (vanilla outline shape edges)
@@ -299,6 +301,7 @@ public:
 	// ---- game UI: pause menu, death screen, game mode, creative inventory, Herobrine (CrbGameUI.cpp) ----
 	bool bPauseOpen = false, bDeathOpen = false, bQuitting = false;
 	void TogglePause();
+    void ReturnToTitle();
 	void Respawn();
 	void QuitGame();
 	void SetGameMode(const FString& Mode);
@@ -382,6 +385,46 @@ public:
 	UPROPERTY() UPostProcessComponent* Post;
 	UPROPERTY() TArray<UPointLightComponent*> TorchLights;
 	UPROPERTY() UProceduralMeshComponent* Particles;
+    UPROPERTY() UProceduralMeshComponent* WeatherFX;
+    UPROPERTY() UProceduralMeshComponent* GroundFX;
+    UPROPERTY() UStaticMeshComponent* CloudBounds;
+    UPROPERTY() UMaterialInstanceDynamic* CloudMid;
+    UPROPERTY() UMaterialInstanceDynamic* DepositMid;
+    CrbAir::Field AirGrid;
+    CrbAir::SkyCycle SkyCycle;
+    UPROPERTY(Transient) UTexture2D* VaporAtlas = nullptr;
+    double CloudBase=192, LastSnowContact=0;
+    FIntPoint TerrainCenter=FIntPoint(INT_MAX,INT_MAX);
+    int TerrainRadius=0;
+    struct FStormCell {
+        double Moisture=0,Updraft=0,Rotation=0,Base=192,Ground=0,Radius=0;
+        FVector2D Center=FVector2D::ZeroVector;
+    } CloudCell;
+    int GroundPhase=0;
+    TMap<FIntPoint,int32> ExposedGround;
+    struct FGroundLayer {
+        double Snow=0,Water=0,Ice=0,Compaction=0;
+        // Packed vertical column of 10 cm voxels, with a fractional top.
+        uint16 Occupancy=0;
+        double Top=0;
+        void Pack(){
+            double H=FMath::Clamp(Snow*(1.-Compaction)*10.,0.,15.99);
+            int Full=FMath::FloorToInt(H);
+            Occupancy=uint16((1u<<Full)-1);Top=H-Full;
+        }
+        double Depth() const { return .1*(FPlatformMath::CountBits(uint64(Occupancy))+Top); }
+    };
+    TMap<FIntPoint,FGroundLayer> Deposits;
+    int SnowTest=0;
+    double SurfaceTime=0, StormStart=0, StormX=0, StormZ=0, StormFloor=0;
+    int LastMode=-1, StormGrade=0, GradeTest=-1;
+    float Funnel=0, PeakWind=0, SnowPeak=0, RainPeak=0;
+    struct FWaterDrop { FVector Pos,Vel; double Floor,Age,Span; };
+    TArray<FWaterDrop> Spray;
+    void UpdateClimate(float Delta);
+    double ClimateClock=0, NextFX=0, NextImpact=0;
+    float AirTemp=15, Storm=0, Flash=0, Breeze=0, WindX=0, WindY=0, Tide=0, Surge=0, EyeOffset=0;
+    int WeatherMode=0, WeatherSeed=0, ClimateTest=0;
 	UPROPERTY() UProceduralMeshComponent* HeldBlock;
 	UPROPERTY() UProceduralMeshComponent* Outline;
 	UPROPERTY() UMaterialInterface* MatOutline;

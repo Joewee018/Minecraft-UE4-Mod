@@ -1,0 +1,20 @@
+// Preserve the resource pack's texels, tint and alpha. Only choose a lighting response.
+// Negative roughness identifies a conductor for the metallic input.
+float3 c=Albedo.rgb;
+if(Kind<.5)return float4(c,.85);
+bool tool=Kind>16;
+float k=tool?Kind-16:Kind;
+bool handle=tool && c.r>c.g*1.25 && c.g>c.b*1.6 && c.g<c.r*.82 && c.g<.29;
+if(k==8){
+    // Keep the original shield boards matte. Only polish the wrap and central boss.
+    float2 p=(Coarse+Fine)*64.;
+    float x=fmod(max(p.x-1,0.),13.);
+    float edge=min(min(x,12.-x),min(p.y-1,23.-p.y));
+    if(edge>1.05 && (abs(x-6)>1.3 || abs(p.y-12)>1.3))return float4(c,.64);
+}
+if(handle || k==11)return float4(c,.68);
+if(k==1)return float4(c,.61);
+if(k==9 || k==10)return float4(c,.72);
+if(k==4)return float4(c,.12);
+float rough=k==2?.34:k==5?.19:k==6?.32:k==7?.35:k==8?.135:.21;
+return float4(c,-rough);

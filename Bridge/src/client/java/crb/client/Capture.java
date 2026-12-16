@@ -24,6 +24,8 @@ public final class Capture extends MultiBufferSource.BufferSource {
         public final int group; public final String texture; public final int layer; public final boolean skip;
         public float[] data = new float[64 * 9]; // x y z u v color(asFloatBits) nx ny nz
         public int vertices;
+        public final com.google.gson.JsonArray spans = new com.google.gson.JsonArray();
+        private String lastOwner;
         private final Capture owner;
         private float x, y, z, u, v, nx, ny = 1, nz;
         private int color = 0xFFFFFFFF, defaultColor = 0xFFFFFFFF;
@@ -46,6 +48,11 @@ public final class Capture extends MultiBufferSource.BufferSource {
             if (skip) return;
             if (owner.total >= MAX_VERTICES || !Float.isFinite(x) || !Float.isFinite(y) || !Float.isFinite(z)) { owner.overflow++; return; }
             if (vertices * 9 + 9 > data.length) data = java.util.Arrays.copyOf(data, data.length * 2);
+            if (group == 2 && !owner.source.equals(lastOwner)) {
+                spans.add(owner.source);
+                spans.add(vertices);
+                lastOwner = owner.source;
+            }
             int o = vertices * 9;
             data[o] = x; data[o + 1] = y; data[o + 2] = z; data[o + 3] = u; data[o + 4] = v;
             data[o + 5] = Float.intBitsToFloat(c); data[o + 6] = nx; data[o + 7] = ny; data[o + 8] = nz;
@@ -56,6 +63,7 @@ public final class Capture extends MultiBufferSource.BufferSource {
     public final List<Surface> surfaces = new ArrayList<>();
     private final Map<RenderType, Surface> current = new IdentityHashMap<>();
     public int group;
+    public String source = "";
     public int total, overflow;
 
     private static BufferBuilder shared;

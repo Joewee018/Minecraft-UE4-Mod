@@ -1,6 +1,6 @@
 # Crossover-Rebuilt - status (2026-10-07)
 
-Project: `C:\Users\joewe\Documents\Codex\2026-10-04\act-as-an-expert-unreal-engine\outputs\Crossover-Rebuilt` (the old `outputs\Crossover` is read-only reference).
+This is a historical snapshot. See the README for the current setup.
 Play: desktop shortcut "Crossover-Rebuilt (Play)", or `Play.cmd` / `PlayDebugWorld.cmd`.
 Tools: `Tools\BuildBridge.ps1`, `Tools\PPBuild.ps1` (Steve rig + P_/E_/R_ clips -> Work\pp\build), `Tools\BuildUnreal.ps1 [-SkipAssets]`, `Tools\TestUnreal.ps1 -Suite <boot|ec|ecring|pp|sm64|craft64|avatar|zombies|all>`.
 (`Jobs\` + `Crossover-Rebuilt-Run.cmd` were Claude's remote job pipeline - don't use them; delete any `Jobs\sync-*.zip`.)

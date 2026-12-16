@@ -56,7 +56,12 @@ public final class BridgeClient implements ClientModInitializer, Endpoint.Listen
     private final DebugCapture debugCapture = new DebugCapture();
     private final TitleExporter titles = new TitleExporter();
     private volatile int connectionEpoch;
-    private volatile boolean resetPending;
+    private volatile boolean resetPending, reloadPending;
+    private static final String OPTIMUM="file/CRB-Optimum-64x.zip";
+    private boolean changingPack;
+    private long packStarted;
+    private int packVersion, finishCount=-1;
+    private int crafted,craftMenu;
     private int seenConnection;
     private long commandsHandled, commandsRejected;
     private volatile String serverOpsThread = "";
@@ -69,6 +74,7 @@ public final class BridgeClient implements ClientModInitializer, Endpoint.Listen
         net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry.register(BridgeMod.MUTANT, net.minecraft.client.renderer.entity.NoopRenderer::new);
         // Zombies mode: vanilla zombie model as the stand-in until Unreal draws the Mixamo zombies.
         net.fabricmc.fabric.api.client.rendering.v1.EntityRendererRegistry.register(BridgeMod.ZM_ZOMBIE, crb.client.zm.ZmZombieRenderer::new);
+        RitualClient.init();
         String endpointProp = System.getProperty("crb.endpoint");
         if (endpointProp == null || endpointProp.isBlank()) {
             LOG.info("crb.endpoint not set; Crossover-Rebuilt bridge disabled");
@@ -94,7 +100,7 @@ public final class BridgeClient implements ClientModInitializer, Endpoint.Listen
         ClientPlayConnectionEvents.JOIN.register((h, s, mc) -> resetPending = true);
         ResourceManagerHelper.get(PackType.CLIENT_RESOURCES).registerReloadListener(new SimpleSynchronousResourceReloadListener() {
             @Override public ResourceLocation getFabricId() { return new ResourceLocation("crossover_rebuilt", "reload"); }
-            @Override public void onResourceManagerReload(ResourceManager manager) { resetPending = true; }
+            @Override public void onResourceManagerReload(ResourceManager manager) { reloadPending = true; }
         });
     }
 
@@ -152,8 +158,19 @@ public final class BridgeClient implements ClientModInitializer, Endpoint.Listen
     private void startTick(Minecraft mc) {
         if (resetPending || seenConnection != connectionEpoch) {
             resetPending = false; seenConnection = connectionEpoch;
-            textures.reset(); world.reset(); state.reset();
+            textures.reset(); finishCount=-1; world.reset(); state.reset();
         }
+        if(reloadPending && mc.getOverlay()==null){
+            reloadPending=false;
+            changingPack=false;
+            ++packVersion;
+            // Atlas coordinates change on every reload. Preserve monotonically
+            // increasing section revisions and the running water simulation.
+            world.invalidateModels();
+            textures.reset(); finishCount=-1;
+            state.reset();
+        }
+        if(changingPack && System.nanoTime()-packStarted>60_000_000_000L)changingPack=false;
         if (mc.player != null) ServerOps.controlledPlayer = mc.player.getUUID();
         input.apply(mc, endpoint);
         JsonObject cmd;
@@ -168,9 +185,42 @@ public final class BridgeClient implements ClientModInitializer, Endpoint.Listen
         String op = cmd.has("op") ? cmd.get("op").getAsString() : "";
         JsonObject args = cmd.has("args") && cmd.get("args").isJsonObject() ? cmd.getAsJsonObject("args") : new JsonObject();
         commandsHandled++;
+        if(op.equals("pack.optimum")){
+            var packs=mc.getResourcePackRepository();
+            boolean enable=args.has("enabled") && args.get("enabled").getAsBoolean();
+            if(changingPack || (enable && !packs.getAvailableIds().contains(OPTIMUM))){
+                endpoint.control(Wire.RESULT,ServerOpsResult.error(cmd,changingPack?"Reloading textures":"Optimum Realism is not installed").toString(),null);
+                return;
+            }
+            if(enable!=packs.getSelectedIds().contains(OPTIMUM)){
+                var selected=new java.util.ArrayList<>(packs.getSelectedIds());
+                selected.remove(OPTIMUM);
+                if(enable)selected.add(OPTIMUM);
+                changingPack=true;
+                packStarted=System.nanoTime();
+                packs.setSelected(selected);
+                mc.options.updateResourcePacks(packs);
+            }
+            endpoint.control(Wire.RESULT,ServerOpsResult.ok(cmd,"Texture selection accepted").toString(),null);
+            return;
+        }
         if (op.equals("ping")) { endpoint.control(Wire.RESULT, ServerOpsResult.ok(cmd, "pong").toString(), null); return; }
         if (op.equals("mods")) { endpoint.control(Wire.MODS, welcome().toString(), null); return; }
-        if (op.equals("resend")) { world.invalidateModels(); textures.reset(); return; }
+        if (op.equals("resend")) { world.invalidateModels(); textures.reset(); finishCount=-1; return; }
+        if (op.equals("item.drop")) {
+            var player=mc.player;
+            boolean dropped=mc.hasSingleplayerServer() && player!=null && player.isAlive() && !player.isSpectator()
+                && player.containerMenu==player.inventoryMenu && !player.getMainHandItem().isEmpty()
+                && player.drop(args.has("stack") && args.get("stack").getAsBoolean());
+            if(dropped) player.swing(net.minecraft.world.InteractionHand.MAIN_HAND);
+            endpoint.control(Wire.RESULT,(dropped?ServerOpsResult.ok(cmd,"dropped"):ServerOpsResult.error(cmd,"nothing to drop")).toString(),null);
+            return;
+        }
+        if(op.equals("ritual.choose")){
+            boolean sent=RitualClient.buy(mc,args);
+            endpoint.control(Wire.RESULT,(sent?ServerOpsResult.ok(cmd,"submitted"):ServerOpsResult.error(cmd,"Offer changed")).toString(),null);
+            return;
+        }
         if (op.equals("inv.click") || op.equals("inv.close")) { inventory(mc, cmd, op, args); return; }
         if (op.startsWith("creative.")) { creative(mc, cmd, op, args); return; }
         if (op.equals("player.respawn")) {
@@ -226,6 +276,13 @@ public final class BridgeClient implements ClientModInitializer, Endpoint.Listen
             endpoint.control(Wire.RESULT, ServerOpsResult.wrap(cmd, r).toString(), null);
             return;
         }
+        if(op.startsWith("home.")){
+            JsonObject r;
+            try {r=Maps.title(mc,op,args);}
+            catch(Exception e){r=new JsonObject();r.addProperty("ok",false);r.addProperty("message",String.valueOf(e.getMessage()));}
+            endpoint.control(Wire.RESULT,ServerOpsResult.wrap(cmd,r).toString(),null);
+            return;
+        }
         if (op.equals("game.pause")) {
             // "Pause game": Minecraft's own singleplayer pause (the integrated server stops ticking).
             boolean on = args.has("on") && args.get("on").getAsBoolean();
@@ -268,6 +325,11 @@ public final class BridgeClient implements ClientModInitializer, Endpoint.Listen
     /** Player-inventory clicks through vanilla's own path (render thread -> MultiPlayerGameMode -> server menu). */
     private void inventory(Minecraft mc, JsonObject cmd, String op, JsonObject args) {
         if (mc.player == null || mc.gameMode == null) { endpoint.control(Wire.RESULT, ServerOpsResult.error(cmd, "no player").toString(), null); return; }
+        var menu=mc.player.containerMenu;
+        int expected=args.has("menuId")?args.get("menuId").getAsInt():mc.player.inventoryMenu.containerId;
+        if(menu.containerId!=expected){
+            endpoint.control(Wire.RESULT,ServerOpsResult.error(cmd,"menu changed").toString(),null);return;
+        }
         if (op.equals("inv.close")) {
             // Vanilla close: server returns the 2x2 grid and the cursor stack to the inventory (or drops them).
             mc.player.closeContainer();
@@ -277,12 +339,22 @@ public final class BridgeClient implements ClientModInitializer, Endpoint.Listen
         int slot = args.has("slot") ? args.get("slot").getAsInt() : -1;
         int button = args.has("button") ? args.get("button").getAsInt() : 0;
         boolean shift = args.has("shift") && args.get("shift").getAsBoolean();
-        if (slot < 0 || slot > 45 || button < 0 || button > 1 || mc.player.containerMenu != mc.player.inventoryMenu) {
+        if (slot < 0 || slot >= menu.slots.size() || button < 0 || button > 1 || !menu.getSlot(slot).isActive()) {
             endpoint.control(Wire.RESULT, ServerOpsResult.error(cmd, "invalid inventory click").toString(), null);
             return;
         }
-        mc.gameMode.handleInventoryMouseClick(mc.player.inventoryMenu.containerId, slot, button,
+        boolean crafting=slot==0 && (menu==mc.player.inventoryMenu ||
+                menu instanceof net.minecraft.world.inventory.CraftingMenu) && menu.getSlot(0).hasItem();
+        int end=menu==mc.player.inventoryMenu ? 4 : 9;
+        java.util.List<net.minecraft.world.item.ItemStack> before=new java.util.ArrayList<>();
+        if(crafting)for(int i=1;i<=end;++i)before.add(menu.getSlot(i).getItem().copy());
+        mc.gameMode.handleInventoryMouseClick(menu.containerId, slot, button,
             shift ? net.minecraft.world.inventory.ClickType.QUICK_MOVE : net.minecraft.world.inventory.ClickType.PICKUP, mc.player);
+        if(crafting)for(int i=1;i<=end;++i){
+            if(!net.minecraft.world.item.ItemStack.matches(before.get(i-1),menu.getSlot(i).getItem())){
+                ++crafted;craftMenu=menu.containerId;break;
+            }
+        }
         JsonObject r = ServerOpsResult.ok(cmd, "clicked slot " + slot);
         r.addProperty("thread", Thread.currentThread().getName());
         endpoint.control(Wire.RESULT, r.toString(), null);
@@ -318,12 +390,30 @@ public final class BridgeClient implements ClientModInitializer, Endpoint.Listen
         debugCapture.tick(mc);
         if (endpoint == null || !endpoint.connected() || mc.player == null || mc.level == null) return;
         int epoch = connectionEpoch;
+        if(changingPack || reloadPending)return;
+        world.optimum=mc.getResourcePackRepository().getSelectedIds().contains(OPTIMUM);
         world.tick(mc, endpoint);
         poses.tick(mc, endpoint, textures, epoch);
         particles.tick(mc, endpoint, textures);
         textures.request(new ResourceLocation(ParticleExporter.BLOCK_ATLAS));
+        textures.request(mc.player.getSkinTextureLocation());
         JsonObject extra = new JsonObject();
         extra.addProperty("epoch", epoch);
+        if(world.optimum && finishCount<0 && textures.generationOf(ParticleExporter.BLOCK_ATLAS)>0){
+            try {
+                finishCount=PackFinish.publish(mc,textures);
+                System.out.println("[CRB] Optimum surface maps: "+finishCount);
+            } catch(Exception ex){
+                finishCount=0;
+                System.err.println("[CRB] Could not prepare Optimum surface maps: "+ex);
+            }
+        }
+        extra.addProperty("packFinish",Math.max(0,finishCount));
+        extra.addProperty("optimum",world.optimum);
+        extra.addProperty("packInstalled",mc.getResourcePackRepository().getAvailableIds().contains(OPTIMUM));
+        extra.addProperty("packVersion",packVersion);
+        extra.addProperty("crafted",crafted);
+        extra.addProperty("craftMenu",craftMenu);
         extra.addProperty("poseSeq", poses.seq());
         extra.addProperty("poseWalkPos", poses.lastWalkPos);
         extra.addProperty("poseErrors", poses.errors);
@@ -359,6 +449,7 @@ public final class BridgeClient implements ClientModInitializer, Endpoint.Listen
         }
         if (crb.client.sm64.Sm64Controller.INSTANCE.requested()) textures.request(mc.player.getSkinTextureLocation()); // Steve's runtime skin
         try { titles.tick(mc, textures, extra); } catch (Exception ex) { titles.errors++; titles.lastError = ex.toString(); }
+        world.portals(mc,extra,textures);
         state.tick(mc, endpoint, textures, extra);
         textures.tick(mc, endpoint);
     }

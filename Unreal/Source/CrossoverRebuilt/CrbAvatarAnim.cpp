@@ -38,7 +38,7 @@ void FCrbAvatarAnimProxy::PostUpdate(UAnimInstance* InAnimInstance) const
 float FCrbAvatarAnimProxy::Len(ECrbClip C) const
 {
 	const UAnimSequence* S = Clips[(int32)C];
-	return S ? FMath::Max(0.05f, S->SequenceLength) : 1.f;
+	return S ? FMath::Max(0.05f, S->GetPlayLength()) : 1.f;
 }
 
 void FCrbAvatarAnimProxy::Update(float Dt)
@@ -92,7 +92,7 @@ void FCrbAvatarAnimProxy::Sample(ECrbClip C, float Time, bool bLoop, FPoseContex
 	const UAnimSequence* S = Clips[(int32)C];
 	if (!Usable(S)) S = Clips[(int32)ECrbClip::Idle];
 	if (!Usable(S)) { Out.ResetToRefPose(); return; }
-	const float L = FMath::Max(0.05f, S->SequenceLength);
+	const float L = FMath::Max(0.05f, S->GetPlayLength());
 	const float T = bLoop ? FMath::Fmod(FMath::Max(0.f, Time), L) : FMath::Clamp(Time, 0.f, L);
 	FAnimationPoseData Data(Out);
 	S->GetAnimationPose(Data, FAnimExtractContext(T, false));

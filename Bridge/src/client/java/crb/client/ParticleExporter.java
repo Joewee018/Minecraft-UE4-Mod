@@ -25,6 +25,23 @@ public final class ParticleExporter {
     public static final String PARTICLE_ATLAS = "minecraft:textures/atlas/particles.png";
     public long batches, exported, skipped;
 
+    // Remember each plume's origin so a rising particle stays suppressed after
+    // its fuel is gone. Torches, furnaces and other smoke sources keep their sprites.
+    private final Map<Particle, Boolean> fireSmoke = new java.util.WeakHashMap<>();
+    private static boolean nearFire(Minecraft mc, Vec3 origin) {
+        var pos = net.minecraft.core.BlockPos.containing(origin);
+        for (int dy = 0; dy <= 2; dy++) {
+            var b = pos.below(dy);
+            var state=mc.level.getBlockState(b);
+            if (state.is(net.minecraft.tags.BlockTags.FIRE) || net.minecraft.world.level.block.CampfireBlock.isLitCampfire(state)) return true;
+            if (dy == 1) {
+                for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL)
+                    if (mc.level.getBlockState(b.relative(dir)).is(net.minecraft.tags.BlockTags.FIRE)) return true;
+            }
+        }
+        return false;
+    }
+
     private static final class Quad implements VertexConsumer {
         final float[] p = new float[12]; float u0 = 1, u1 = 0, v0 = 1, v1 = 0; int color, light, n;
         void reset() { n = 0; u0 = 1; u1 = 0; v0 = 1; v1 = 0; }
@@ -54,6 +71,12 @@ public final class ParticleExporter {
             else if (type == ParticleRenderType.PARTICLE_SHEET_OPAQUE || type == ParticleRenderType.PARTICLE_SHEET_TRANSLUCENT || type == ParticleRenderType.PARTICLE_SHEET_LIT) sheet = 1;
             else { skipped += e.getValue().size(); continue; }
             for (Particle particle : e.getValue()) {
+                if ((particle instanceof net.minecraft.client.particle.TerrainParticle && WorldExporter.replacingChips()) ||
+                    particle instanceof net.minecraft.client.particle.PortalParticle ||
+                    particle instanceof net.minecraft.client.particle.WaterDropParticle ||
+                    particle instanceof net.minecraft.client.particle.BubbleParticle ||
+                    particle instanceof net.minecraft.client.particle.WakeParticle ||
+                    particle instanceof net.minecraft.client.particle.BubbleColumnUpParticle) continue;
                 if (count >= MAX) { skipped++; continue; }
                 if (!(particle instanceof SingleQuadParticle sq)) { skipped++; continue; }
                 q.reset();
@@ -61,6 +84,9 @@ public final class ParticleExporter {
                 if (q.n != 4) { skipped++; continue; }
                 float cx = (q.p[0] + q.p[3] + q.p[6] + q.p[9]) / 4f, cy = (q.p[1] + q.p[4] + q.p[7] + q.p[10]) / 4f, cz = (q.p[2] + q.p[5] + q.p[8] + q.p[11]) / 4f;
                 if (cx * cx + cy * cy + cz * cz > 48 * 48) { skipped++; continue; }
+                if ((particle instanceof net.minecraft.client.particle.LargeSmokeParticle ||
+                    particle instanceof net.minecraft.client.particle.CampfireSmokeParticle) &&
+                    fireSmoke.computeIfAbsent(particle, ignored -> nearFire(mc, cam.add(cx, cy, cz)))) continue;
                 float size = sq.getQuadSize(1.0f);
                 if (!Float.isFinite(cx + cy + cz + size)) { skipped++; continue; }
                 bin.u32(System.identityHashCode(particle));

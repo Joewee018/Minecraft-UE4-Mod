@@ -14,7 +14,11 @@ struct FCrbSurface
 	int32 Group = 0;      // 0 body (model space, feet origin), 1 first-person hands (view space), 2 world entities (feet origin)
 	FString Texture;
 	int32 Layer = 0;      // 0 cutout, 1 translucent
-	TArray<FVector> V; TArray<FVector2D> UV, UV2; TArray<FLinearColor> C; TArray<FVector> N; TArray<int32> I;
+	// Geometry is batched by render type, while the order of owners changes with distance.
+    struct FSpan { FString Key; int32 Start = 0; int32 Count = 0; };
+    TArray<FSpan> Spans;
+    TArray<FVector> PreviousLocal;
+    TArray<FVector> V; TArray<FVector2D> UV, UV2; TArray<FLinearColor> C; TArray<FVector> N; TArray<int32> I;
 };
 
 struct FCrbPose
@@ -24,7 +28,7 @@ struct FCrbPose
 	float WalkPos = 0, WalkSpeed = 0, Attack = 0;
 	bool bUsing = false;
 	float Yaw = 0, Pitch = 0, WalkDist = 0, WalkDistO = 0, Bob = 0, OBob = 0;
-	FString MainHand;
+	FString MainHand, Dimension;
 	TArray<FString> EntityTypes;
 	TArray<FCrbSurface> Surfaces;
 	double ReceivedAt = 0;

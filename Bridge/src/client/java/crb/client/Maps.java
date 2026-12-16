@@ -130,6 +130,49 @@ public final class Maps {
         return "importing " + e.name();
     }
 
+    // Folder identity is stable even when the player renames a world or two saves share a display name.
+    static String saveId(Minecraft mc) {
+        var server=mc.getSingleplayerServer();
+        return server==null ? "" : server.getWorldPath(net.minecraft.world.level.storage.LevelResource.ROOT)
+            .toAbsolutePath().normalize().getFileName().toString();
+    }
+
+    static JsonObject title(Minecraft mc,String op,JsonObject args) {
+        JsonObject out=new JsonObject();
+        var server=mc.getSingleplayerServer();
+        if(server==null || mc.level==null)throw new IllegalStateException("Waiting for local world");
+        Path base=mc.getLevelSource().getBaseDir();
+        if(op.equals("home.info")){
+            out.addProperty("player",mc.getUser().getName());
+            out.addProperty("saveId",saveId(mc));
+            var files=new JsonArray();
+            try(var dirs=Files.list(base)){
+                dirs.filter(path->!Files.isSymbolicLink(path) && Files.isRegularFile(path.resolve("level.dat"))
+                    && !path.getFileName().toString().startsWith("crb-superflat-") && !path.getFileName().toString().startsWith("crb-debug-"))
+                    .map(p->p.getFileName().toString()).sorted(String.CASE_INSENSITIVE_ORDER).limit(128).forEach(files::add);
+            }catch(IOException e){throw new IllegalStateException("Cannot read save directory");}
+            out.add("files",files);
+        }else if(op.equals("home.lan")){
+            if(!server.isPublished() && !server.publishServer(null,false,net.minecraft.util.HttpUtil.getAvailablePort()))
+                throw new IllegalStateException("Unable to host a LAN game");
+            out.addProperty("message","LAN port "+server.getPort());
+        }else if(op.equals("home.open") || op.equals("home.new")){
+            String id=args.has("id")?args.get("id").getAsString():"";
+            boolean fresh=op.equals("home.new");
+            if(!fresh && (id.isBlank() || id.contains("/") || id.contains("\\") || id.contains(":") ||
+                !base.equals(base.resolve(id).normalize().getParent()) || Files.isSymbolicLink(base.resolve(id))
+                || !Files.isRegularFile(base.resolve(id).resolve("level.dat"))))
+                throw new IllegalArgumentException("Save unavailable");
+            if(!loading.isEmpty())throw new IllegalStateException("World switch in progress");
+            leaveWorld(mc);
+            current=fresh?"adventure":id;
+            if(fresh)DevWorld.startAdventure(mc,id.equals("creative"));
+            else mc.createWorldOpenFlows().doLoadLevel(new TitleScreen(),id,false,false);
+        }else throw new IllegalArgumentException("Unknown title option");
+        out.addProperty("ok",true);
+        return out;
+    }
+
     static void leaveWorld(Minecraft mc) {
         if (mc.level == null) return;
         boolean local = mc.isLocalServer();

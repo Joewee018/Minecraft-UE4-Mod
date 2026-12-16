@@ -66,6 +66,8 @@ private:
 	static bool CreativePlayerSlotPos(bool bInventoryTab, int32 Slot, FVector2D& P);
 	int32 CreativeTabX(int32 TabIndex) const;
 	float LastW = 0, LastH = 0, LastS = 0;
+    bool bWasDead=false;
+    double LifeTransition=-100.;
 	void BuildFont();
 	UTexture2D* Font = nullptr; UTexture2D* Items = nullptr; int32 FontWidths[256]; bool bFontReady = false;
 	int32 IconCell = 32, IconCols = 16;

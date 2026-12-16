@@ -1,6 +1,6 @@
 {
 	"FileVersion": 3,
-	"EngineAssociation": "4.27",
+	"EngineAssociation": "5.9",
 	"Category": "Games",
 	"Description": "Crossover-Rebuilt: standalone UE4 host for a real Minecraft Java 1.20.1 runtime (Fabric bridge)",
 	"Modules": [

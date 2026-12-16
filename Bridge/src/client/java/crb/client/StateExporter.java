@@ -32,9 +32,12 @@ public final class StateExporter {
         "textures/gui/container/creative_inventory/tab_item_search.png", "textures/gui/container/creative_inventory/tab_inventory.png" };
     private String iconSignature = "";
     private long lastIconNanos;
+    private long lastPortrait,lastBook;
+    private boolean portraitWarning;
     private final ChalkWallBuys chalk = new ChalkWallBuys();
     private int iconGeneration;
     private final int[] lastLight = new int[256];
+    private int groundCursor;
     public long states, iconSheets, iconErrors, lightmaps;
     public String lastError = "";
 
@@ -47,6 +50,8 @@ public final class StateExporter {
         textures.request(WIDGETS);
         textures.request(INVENTORY);
         textures.request(FONT);
+        textures.request(new ResourceLocation("crb", "textures/gui/forge.png"));
+        textures.request(new ResourceLocation("crb", "textures/gui/sanctum.png"));
         textures.request(new ResourceLocation("textures/gui/options_background.png")); // Unreal menus: list background
         // Creative inventory sheets (only needed while in creative; small, requested once).
         if (mc.gameMode != null && mc.gameMode.getPlayerMode().isCreative())
@@ -58,12 +63,117 @@ public final class StateExporter {
         for (int i = 0; i < 4; i++) iconStacks.add(inv.armor.get(i));
         for (int i = 9; i < 36; i++) iconStacks.add(inv.items.get(i));
         // 41 carried (cursor) stack, 42-45 2x2 crafting grid, 46 crafting result (vanilla InventoryMenu slots 1-4, 0).
-        iconStacks.add(p.inventoryMenu.getCarried());
+        iconStacks.add(p.containerMenu.getCarried());
         for (int i = 1; i <= 4; i++) iconStacks.add(p.inventoryMenu.getSlot(i).getItem());
         iconStacks.add(p.inventoryMenu.getSlot(0).getItem());
 
         JsonObject j = new JsonObject();
+        // Keep the original 47 icon indices. Menu slots refer to them or to
+        // extra icons for workstation inputs, results and storage contents.
+        RitualClient.export(j);
+        var menu=p.containerMenu;
+        j.addProperty("enchanting",menu instanceof net.minecraft.world.inventory.EnchantmentMenu);
+        if(menu!=p.inventoryMenu && mc.screen instanceof net.minecraft.client.gui.screens.inventory.AbstractContainerScreen<?> screen
+                && screen.getMenu()==menu && menu.slots.size()<=128){
+            JsonArray layout=new JsonArray();
+            for(var slot:menu.slots){
+                int i=slot.getContainerSlot();
+                int icon;
+                if(slot.container==inv && i>=0 && i<36)icon=i<9?i:i+5;
+                else {
+                    if(iconStacks.size()>=ItemIcons.COLS*ItemIcons.ROWS)break;
+                    icon=iconStacks.size();iconStacks.add(slot.getItem());
+                }
+                JsonObject cell=new JsonObject();
+                cell.addProperty("x",slot.x);cell.addProperty("y",slot.y);
+                cell.addProperty("icon",icon);
+                layout.add(cell);
+            }
+            j.addProperty("menuId",menu.containerId);
+            j.addProperty("menuTitle",screen.getTitle().getString());
+            j.addProperty("table",menu instanceof net.minecraft.world.inventory.CraftingMenu);
+            j.add("menuLayout",layout);
+        }
         j.addProperty("tick", mc.level.getGameTime());
+        // Authoritative body volumes, in world metres. Include nearby bodies before
+        // they touch the surface so a wake can be driven even at the shoreline.
+        JsonArray floaters=new JsonArray();
+        if(p.getVehicle() instanceof net.minecraft.world.entity.vehicle.Boat ridden && ridden.getControllingPassenger()==p)
+            crb.ServerOps.wave(ridden).push(ridden);
+        JsonArray waterBodies = new JsonArray();
+        var bodies = new java.util.ArrayList<net.minecraft.world.entity.Entity>();
+        if (!p.isSpectator()) bodies.add(p);
+        for (var e : mc.level.entitiesForRendering()) {
+            if (bodies.size() >= 96) break;
+            if (e!=p && !e.isRemoved() && !e.isSpectator() && e.distanceToSqr(p)<196) bodies.add(e);
+        }
+        bodies.sort(java.util.Comparator.comparingInt(e -> e instanceof net.minecraft.world.entity.vehicle.Boat ? 0 : 1));
+        for (var e : bodies) {
+            var b = e.getBoundingBox();
+            JsonArray box = new JsonArray();
+            double impact=1;
+            if(e instanceof net.minecraft.world.entity.item.ItemEntity item){
+                var load=crb.ServerOps.itemLoad(item.getItem());
+                // Smaller than the pickup hitbox. Use a mass-dependent impulse for contact spray.
+                double side=load.side();
+                double half=side*.5;
+                b=new net.minecraft.world.phys.AABB(e.getX()-half,e.getY(),e.getZ()-half,e.getX()+half,e.getY()+side,e.getZ()+half);
+                impact=load.impact();
+            }
+            box.add(b.minX); box.add(b.minY-(e instanceof net.minecraft.world.entity.vehicle.Boat?.23:0)); box.add(b.minZ); box.add(b.maxX); box.add(b.maxY); box.add(b.maxZ);
+            box.add(20*(e.getX()-e.xo));box.add(20*impact*(e.getY()-e.yo));box.add(20*(e.getZ()-e.zo));
+            waterBodies.add(box);
+            if((e instanceof net.minecraft.world.entity.vehicle.Boat || e instanceof net.minecraft.world.entity.item.ItemEntity) && e.isInWater() && floaters.size()<48){
+                var biome=mc.level.getBiome(e.blockPosition());
+                var row=new JsonArray();
+                row.add(e.getId());row.add(e.getX());row.add(e.getY());row.add(e.getZ());
+                row.add(biome.is(net.minecraft.tags.BiomeTags.IS_OCEAN)||"water".equals(crb.ServerOps.activeFixture)?3:
+                    biome.is(net.minecraft.tags.BiomeTags.IS_RIVER)?2:1);
+                floaters.add(row);
+            }
+        }
+        j.add("floaters",floaters);
+        j.add("waterBodies",waterBodies);
+        net.minecraft.world.entity.vehicle.Boat nearest=null;
+        double closest=144;
+        for(var entity:bodies) if(entity instanceof net.minecraft.world.entity.vehicle.Boat boat){
+            double d=p.getVehicle()==boat?-1:boat.distanceToSqr(p);
+            if(d<closest){closest=d;nearest=boat;}
+        }
+        if(nearest!=null){
+            j.addProperty("boatX",nearest.getX());j.addProperty("boatY",nearest.getY()+crb.ServerOps.wave(nearest).h());
+            j.addProperty("boatZ",nearest.getZ());j.addProperty("boatYaw",nearest.getYRot());
+        }
+        float cloudHeight=mc.level.effects().getCloudHeight();
+        j.addProperty("cloudBase",Float.isFinite(cloudHeight)?cloudHeight:-4096);
+        int radius=Math.max(2,Math.min(8,mc.options.renderDistance().get()));
+        int width=2*radius+1;
+        JsonArray tiles=new JsonArray();
+        for(int pass=0;pass<3;pass++){
+            int index=pass==0?width*width/2:Math.floorMod(groundCursor++,width*width);
+            int cx=(p.getBlockX()>>4)+index%width-radius,cz=(p.getBlockZ()>>4)+index/width-radius;
+            if(!mc.level.hasChunk(cx,cz))continue;
+            JsonArray tile=new JsonArray();tile.add(cx);tile.add(cz);
+            var at=new net.minecraft.core.BlockPos.MutableBlockPos();
+            for(int dz=0;dz<16;dz++)for(int dx=0;dx<16;dx++){
+                int x=cx*16+dx,z=cz*16+dz;
+                int h=mc.level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING,x,z);
+                at.set(x,h-1,z);
+                var ground=mc.level.getBlockState(at);
+                var surface=mc.level.getBlockState(at.above());
+                int eighths=0;
+                if(surface.is(net.minecraft.world.level.block.Blocks.SNOW)) eighths=surface.getValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS);
+                if(ground.is(net.minecraft.world.level.block.Blocks.SNOW)){
+                    eighths=ground.getValue(net.minecraft.world.level.block.SnowLayerBlock.LAYERS);
+                    h--;at.set(x,h-1,z);ground=mc.level.getBlockState(at);
+                }
+                tile.add(ground.getFluidState().isEmpty() && ground.isSolidRender(mc.level,at)?h*8+eighths:-32768);
+            }
+            tiles.add(tile);
+        }
+        j.add("terrainTiles",tiles);
+        j.addProperty("playerSkin", mc.player.getSkinTextureLocation().toString());
+        j.addProperty("slimSkin", "slim".equals(mc.player.getModelName()));
         j.addProperty("dim", mc.level.dimension().location().toString());
         j.addProperty("x", p.getX()); j.addProperty("y", p.getY()); j.addProperty("z", p.getZ());
         j.addProperty("vx", p.getDeltaMovement().x); j.addProperty("vy", p.getDeltaMovement().y); j.addProperty("vz", p.getDeltaMovement().z);
@@ -74,15 +184,20 @@ public final class StateExporter {
         j.addProperty("flying", p.getAbilities().flying); j.addProperty("hurtTime", p.hurtTime);
         j.addProperty("health", p.getHealth()); j.addProperty("maxHealth", p.getMaxHealth()); j.addProperty("absorb", p.getAbsorptionAmount());
         j.addProperty("armor", p.getArmorValue());
+        j.addProperty("breath", (float)Math.max(0,p.getAirSupply()) / Math.max(1,p.getMaxAirSupply()));
+        j.addProperty("submerged", p.isUnderWater());
         j.addProperty("food", p.getFoodData().getFoodLevel()); j.addProperty("sat", p.getFoodData().getSaturationLevel());
         j.addProperty("xpLevel", p.experienceLevel); j.addProperty("xpProgress", p.experienceProgress);
         j.addProperty("selected", inv.selected);
         j.addProperty("gamemode", mc.gameMode == null ? "" : mc.gameMode.getPlayerMode().getName());
+        j.addProperty("blastDeath",p.getUUID().equals(crb.BridgeMod.blastDeath));
         j.addProperty("dead", p.isDeadOrDying() || mc.screen instanceof net.minecraft.client.gui.screens.DeathScreen);
         j.addProperty("screen", mc.screen == null ? "" : mc.screen.getClass().getSimpleName());
         j.addProperty("dayTime", mc.level.getDayTime());
         j.addProperty("skyDarken", mc.level.getSkyDarken());
         j.addProperty("sunAngle", mc.level.getSunAngle(1f));
+        j.addProperty("airTemp", (mc.level.getBiome(p.blockPosition()).value().getBaseTemperature()-.15)*23);
+        j.addProperty("weatherSeed",mc.getSingleplayerServer()==null?0:(int)(mc.getSingleplayerServer().overworld().getSeed()%32768));
         j.addProperty("rain", mc.level.getRainLevel(1f));
         // Vanilla sky (zenith) and fog (horizon) colours, so Unreal's sky matches Minecraft's time/biome colours.
         net.minecraft.world.phys.Vec3 sky = mc.level.getSkyColor(mc.gameRenderer.getMainCamera().getPosition(), 1f);
@@ -183,6 +298,7 @@ public final class StateExporter {
         j.add("shatter", sh);
         JsonObject mp = new JsonObject();
         mp.addProperty("current", Maps.current); mp.addProperty("loading", Maps.loading); mp.addProperty("status", Maps.status); mp.addProperty("progress", Maps.progress);
+        mp.addProperty("saveId", Maps.saveId(mc));
         mp.addProperty("world", mc.getSingleplayerServer() != null ? mc.getSingleplayerServer().getWorldData().getLevelName() : "");
         j.add("maps", mp);
         j.addProperty("shatterTotal", crb.Shatter.total);
@@ -194,11 +310,36 @@ public final class StateExporter {
         endpoint.latest(Endpoint.LANE_STATE, Wire.STATE, j.toString(), null);
         states++;
 
-        // Icon sheet: regenerate on stack change, at most 4 times per second.
+        // Only capture while Survival inventory is open. Never preempt a frame mid-transfer.
+        Endpoint.Input request = endpoint.input();
+        long clock = System.nanoTime();
+        if (request != null && clock-request.receivedNanos()<350_000_000L &&
+                request.json().has("portraitX") && request.json().has("portraitY") &&
+                clock-lastPortrait>=45_000_000L && textures.pending()<3 &&
+                (textures.generationOf("crb:inventory_player")>0 || clock-lastPortrait>400_000_000L)) {
+            lastPortrait=clock;
+            try {
+                float x=request.json().get("portraitX").getAsFloat();
+                float y=request.json().get("portraitY").getAsFloat();
+                InventoryPortrait.animate(request.json());
+                if(mc.player.containerMenu instanceof net.minecraft.world.inventory.EnchantmentMenu && clock-lastBook>74_000_000L){
+                    if(textures.generationOf("crb:inscriptions")==0)
+                        textures.publish("crb:inscriptions", InventoryPortrait.inscriptions(),false);
+                    textures.publish("crb:ritual_book", InventoryPortrait.grimoire(mc),false);lastBook=clock;
+                }
+                if(Float.isFinite(x)&&Float.isFinite(y))
+                    textures.publish("crb:inventory_player", InventoryPortrait.render(mc,x,y),false);
+            } catch(Exception error) {
+                if(!portraitWarning)com.mojang.logging.LogUtils.getLogger().warn("Inventory portrait capture failed",error);
+                portraitWarning=true;
+            }
+        }
+
+        // Icon sheet: regenerate on stack change, limit refresh rate during rapid click sequences.
         StringBuilder sig = new StringBuilder();
         for (ItemStack s : iconStacks) sig.append(s.isEmpty() ? "-" : BuiltInRegistries.ITEM.getKey(s.getItem()) + "#" + s.getCount() + "#" + (s.hasTag() ? s.getTag().hashCode() : 0)).append('|');
         long now = System.nanoTime();
-        if (!sig.toString().equals(iconSignature) && now - lastIconNanos > 250_000_000L) {
+        if (!sig.toString().equals(iconSignature) && now - lastIconNanos > 60_000_000L) {
             try {
                 textures.publish(ICON_SHEET, ItemIcons.render(mc, iconStacks), false);
                 iconSignature = sig.toString(); iconSheets++;
